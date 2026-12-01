@@ -7,6 +7,7 @@ import com.example.demo.entity.User;
 import com.example.demo.entity.Wallet;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -29,8 +30,10 @@ public class WalletService {
         wallet.setUser(user);
         walletRepo.save(wallet);
     }
+    @Transactional
     public BigDecimal deposit(BigDecimal amount, User user){
-        Wallet wallet = walletRepo.findByUserId(user.getId())
+        requirePositiveAmount(amount);
+        Wallet wallet = walletRepo.findForUpdate(user.getId())
                 .orElseThrow(() -> new RuntimeException("user not found"));
 
         wallet.setBalance(wallet.getBalance().add(amount));
@@ -38,9 +41,11 @@ public class WalletService {
         return walletRepo.save(wallet).getBalance();
     }
 
+    @Transactional
     public BigDecimal Withdraw(User user, BigDecimal withdraw){
+        requirePositiveAmount(withdraw);
         BigDecimal amount;
-        Wallet wallet = walletRepo.findByUserId(user.getId())
+        Wallet wallet = walletRepo.findForUpdate(user.getId())
                 .orElseThrow(() -> new RuntimeException("user not found"));
 
 
@@ -55,6 +60,12 @@ public class WalletService {
         }else throw new RuntimeException("not sufficient balance");
 
         return amount;
+    }
+
+    private void requirePositiveAmount(BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            throw new IllegalArgumentException("Wallet amount must be positive");
+        }
     }
 
 }

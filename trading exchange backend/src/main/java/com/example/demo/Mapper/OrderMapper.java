@@ -11,6 +11,7 @@ public interface OrderMapper {
 
     // CreateOrderRequest -> Order
     @Mapping(target = "id", ignore = true)
+    @Mapping(target = "idempotencyKey", ignore = true)
     @Mapping(target = "user", ignore = true)
     @Mapping(target = "stock", ignore = true)
     @Mapping(target = "remainingQty", ignore = true)

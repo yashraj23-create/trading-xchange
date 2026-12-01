@@ -42,7 +42,7 @@ public class Order {
 
     }
 
-    public void cancel() { status = Status.CANCELLED; }
+    void cancel() { status = Status.CANCELLED; }
 
 
     public String getId() { return id; }
