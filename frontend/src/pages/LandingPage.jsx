@@ -357,12 +357,12 @@ export default function LandingPage() {
     const pageRef = useRef(null);
 
     const goToLogin = () => {
-        localStorage.setItem("apex_intro_completed", "true");
+        sessionStorage.setItem("apex_intro_completed", "true");
         navigate("/Login");
     };
 
     const goToSignup = () => {
-        localStorage.setItem("apex_intro_completed", "true");
+        sessionStorage.setItem("apex_intro_completed", "true");
         navigate("/signup");
     };
 

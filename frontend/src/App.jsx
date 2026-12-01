@@ -14,7 +14,7 @@ import LandingPage from "./pages/LandingPage";
 // First visit logic
 function HomeRedirect() {
   const introCompleted =
-    localStorage.getItem("apex_intro_completed") === "true";
+    sessionStorage.getItem("apex_intro_completed") === "true";
 
   if (!introCompleted) {
     return <LandingPage />;
