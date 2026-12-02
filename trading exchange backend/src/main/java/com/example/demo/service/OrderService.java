@@ -29,6 +29,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -57,18 +58,9 @@ public class OrderService {
         validateSubmission(request, idempotencyKey);
         Stock stock = lockStock(request.stockId());
 
-        // Use the stock-then-wallet lock order shared with legacy placement and cancellation.
-        Wallet wallet = lockWallet(user.getId());
         var previous = orderRepo.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey);
         if (previous.isPresent()) {
-            Order order = previous.get();
-            if (!order.getStock().getId().equals(stock.getId())
-                    || order.getSide() != request.side() || order.getOrderType() != request.orderType()
-                    || !order.getQuantity().equals(request.quantity())
-                    || (request.orderType() == OrderType.LIMIT && order.getPrice().compareTo(request.price()) != 0)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency key already used for another order");
-            }
-            return new Submission(orderMapper.toResponse(order), true);
+            return replaySubmission(previous.get(), request);
         }
 
         if (!"ACTIVE".equalsIgnoreCase(stock.getStatus())) {
@@ -86,6 +78,15 @@ public class OrderService {
                 .remainingQty(request.quantity()).status(OrderStatus.OPEN)
                 .createdAt(Instant.now().truncatedTo(ChronoUnit.MICROS)).idempotencyKey(idempotencyKey)
                 .build();
+        if (request.orderType() == OrderType.LIMIT) {
+            return matchLimitOrder(order, activeOrders(stock.getId()), request);
+        }
+
+        Wallet wallet = lockWallet(user.getId());
+        previous = orderRepo.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey);
+        if (previous.isPresent()) {
+            return replaySubmission(previous.get(), request);
+        }
         if (order.getSide() == OrderSide.BUY) {
             reserveCash(wallet, value);
         } else {
@@ -96,51 +97,61 @@ public class OrderService {
 
     public record Submission(OrderResponse order, boolean replayed) {}
 
+    private Submission replaySubmission(Order order, PlaceOrderRequest request) {
+        if (!order.getStock().getId().equals(request.stockId())
+                || order.getSide() != request.side() || order.getOrderType() != request.orderType()
+                || !order.getQuantity().equals(request.quantity())
+                || (request.orderType() == OrderType.LIMIT && order.getPrice().compareTo(request.price()) != 0)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency key already used for another order");
+        }
+        return new Submission(orderMapper.toResponse(order), true);
+    }
+
     @Transactional
     public OrderResponse placeLimitOrder(CreateOrderRequest request, User user) {
         validateLimitOrder(request);
         Stock stock = lockStock(request.getStockId());
         List<Order> active = activeOrders(stock.getId());
 
-        // Rebuild from committed orders under the stock lock. A rollback discards this book.
-        OrderBook book = new OrderBook();
-        Map<String, Order> ordersById = new HashMap<>();
-        for (Order order : active) {
-            // Submission API orders reserve funds or shares but have not been sent to matching.
-            if (order.getIdempotencyKey() != null) {
-                continue;
-            }
-            if (!book.submit(toMatchingOrder(order)).isEmpty()) {
-                throw new IllegalStateException("Persisted order book contains crossing orders");
-            }
-            ordersById.put(order.getId().toString(), order);
-        }
-
         Order incoming = orderMapper.toEntity(request);
         incoming.setStock(stock);
         incoming.setUser(user);
         incoming.setRemainingQty(request.getQuantity());
         incoming.setStatus(OrderStatus.OPEN);
+        return matchLimitOrder(incoming, active, null).order();
+    }
+
+    private Submission matchLimitOrder(Order incoming, List<Order> active, PlaceOrderRequest request) {
+        // Rebuild under the stock lock and capture any crossing orders stored before matching was enabled.
+        OrderBook book = new OrderBook();
+        Map<String, Order> ordersById = new HashMap<>();
+        List<com.example.demo.matching.Trade> fills = new ArrayList<>();
+        for (Order order : active) {
+            if (order.getOrderType() == OrderType.LIMIT) {
+                String orderId = order.getId().toString();
+                ordersById.put(orderId, order);
+                fills.addAll(book.submit(toMatchingOrder(order, orderId)));
+            }
+        }
+
         Instant acceptedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
         if (!active.isEmpty() && !acceptedAt.isAfter(active.getLast().getCreatedAt())) {
             acceptedAt = active.getLast().getCreatedAt().plus(1, ChronoUnit.MICROS);
         }
         incoming.setCreatedAt(acceptedAt);
-        orderRepo.save(incoming);
-        ordersById.put(incoming.getId().toString(), incoming);
-        var fills = book.submit(toMatchingOrder(incoming));
+        String incomingBookId = "incoming";
+        ordersById.put(incomingBookId, incoming);
+        fills.addAll(book.submit(toMatchingOrder(incoming, incomingBookId)));
 
         // Wallet locks are acquired in a consistent order across all stocks.
         TreeSet<UUID> walletOwners = new TreeSet<>();
-        if (incoming.getSide() == OrderSide.BUY) {
-            walletOwners.add(user.getId());
+        UUID userId = incoming.getUser().getId();
+        if (incoming.getSide() == OrderSide.BUY || request != null) {
+            walletOwners.add(userId);
         }
         for (var fill : fills) {
             UUID buyerId = ordersById.get(fill.buyOrderId).getUser().getId();
             UUID sellerId = ordersById.get(fill.sellOrderId).getUser().getId();
-            if (buyerId.equals(sellerId)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Order would trade with your own order");
-            }
             walletOwners.add(buyerId);
             walletOwners.add(sellerId);
         }
@@ -148,18 +159,29 @@ public class OrderService {
         for (UUID owner : walletOwners) {
             wallets.put(owner, lockWallet(owner));
         }
+        if (request != null) {
+            var previous = orderRepo.findByUserIdAndIdempotencyKey(userId, incoming.getIdempotencyKey());
+            if (previous.isPresent()) {
+                return replaySubmission(previous.get(), request);
+            }
+        }
 
         if (incoming.getSide() == OrderSide.BUY) {
-            reserveCash(wallets.get(user.getId()), notional(incoming.getPrice(), incoming.getQuantity()));
+            reserveCash(wallets.get(userId), notional(incoming.getPrice(), incoming.getQuantity()));
         } else {
             verifyAvailableShares(incoming, active);
         }
 
+        orderRepo.save(incoming);
         for (var fill : fills) {
-            settle(ordersById.get(fill.buyOrderId), ordersById.get(fill.sellOrderId),
-                    fill.price, fill.quantity, wallets);
+            Order buy = ordersById.get(fill.buyOrderId);
+            Order sell = ordersById.get(fill.sellOrderId);
+            if (buy.getUser().getId().equals(sell.getUser().getId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Self-trades are prohibited");
+            }
+            settle(buy, sell, fill.price, fill.quantity, wallets);
         }
-        return orderMapper.toResponse(incoming);
+        return new Submission(orderMapper.toResponse(incoming), false);
     }
 
     private void reserveCash(Wallet wallet, BigDecimal amount) {
@@ -276,8 +298,8 @@ public class OrderService {
                 stockId, EnumSet.of(OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED));
     }
 
-    private com.example.demo.matching.Order toMatchingOrder(Order order) {
-        return new com.example.demo.matching.Order(order.getId().toString(),
+    private com.example.demo.matching.Order toMatchingOrder(Order order, String orderId) {
+        return new com.example.demo.matching.Order(orderId,
                 com.example.demo.matching.Order.Side.valueOf(order.getSide().name()),
                 com.example.demo.matching.Order.Type.LIMIT,
                 order.getPrice(), order.getRemainingQty(), order.getCreatedAt());

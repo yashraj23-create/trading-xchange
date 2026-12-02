@@ -4,8 +4,9 @@ package com.example.demo.Mapper;
 import com.example.demo.dto.StockResponse;
 import com.example.demo.entity.Stock;
 
-import java.util.UUID;
+import org.springframework.stereotype.Component;
 
+@Component
 public class StockMapper {
 
     public StockResponse toResponse(Stock stock) {

@@ -14,7 +14,13 @@ import java.util.List;
 public class StockService {
 
     private final StockRepo stockRepo;
-    private StockMapper stockMapper;
+    private final StockMapper stockMapper;
+
+    public List<StockResponse> getActiveStocks() {
+        return stockRepo.findByStatusIgnoreCaseOrderBySymbolAsc("ACTIVE").stream()
+                .map(stockMapper::toResponse)
+                .toList();
+    }
 
     public List<StockResponse> getAllStocks() {
         return stockRepo.findAll(Sort.by("symbol")).stream()
