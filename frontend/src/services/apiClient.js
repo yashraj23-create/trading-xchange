@@ -12,7 +12,7 @@
  */
 
 const env = typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {};
-const BASE_URL = env.VITE_API_BASE_URL || "/api";
+const BASE_URL = (env.VITE_API_BASE_URL || "/api").replace(/\/+$/, "");
 export const IS_MOCK = env.VITE_USE_MOCK !== "false";
 
 export class ApiError extends Error {
@@ -32,7 +32,8 @@ export class ApiError extends Error {
  * @returns {Promise<any>}
  */
 export async function request(endpoint, options = {}) {
-  const url = `${BASE_URL}${endpoint}`;
+  const path = BASE_URL.endsWith("/api") && endpoint.startsWith("/api/") ? endpoint.slice(4) : endpoint;
+  const url = `${BASE_URL}${path}`;
   
   const headers = {
     "Content-Type": "application/json",

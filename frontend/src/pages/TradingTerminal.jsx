@@ -8,103 +8,68 @@ import OrderEntry from "../components/OrderEntry";
 import RecentTrades from "../components/RecentTrades";
 import OrdersModal from "../components/OrdersModal";
 
-import { INITIAL_INSTRUMENTS } from "../data/mockMarketData";
-import { generateOrderBook } from "../data/mockOrderBook";
-import { generateRecentTrades, generateSingleTrade } from "../data/mockTrades";
+import { useAuth } from "../context/AuthContext";
+import { request } from "../services/apiClient";
 
 export default function TradingTerminal() {
-  const [instruments, setInstruments] = useState(INITIAL_INSTRUMENTS);
-  const [selectedSymbol, setSelectedSymbol] = useState(INITIAL_INSTRUMENTS[0].symbol);
-  const [orderBook, setOrderBook] = useState(null);
-  const [recentTrades, setRecentTrades] = useState([]);
-  const [selectedLimitPrice, setSelectedLimitPrice] = useState(null);
+  const { authToken } = useAuth();
+  const [walletBalance, setWalletBalance] = useState(null);
+  const [walletRefresh, setWalletRefresh] = useState(0);
+  const [instruments, setInstruments] = useState([]);
+  const [selectedStockId, setSelectedStockId] = useState(null);
+  const [loadingStocks, setLoadingStocks] = useState(true);
+  const [stockError, setStockError] = useState("");
   const [isOrdersModalOpen, setIsOrdersModalOpen] = useState(false);
   const [bottomTab, setBottomTab] = useState("orderbook"); // 'orderbook' | 'trades'
   const [showMobileMarketWatch, setShowMobileMarketWatch] = useState(false);
 
-  // Active instrument object
   const activeInstrument =
-    instruments.find((i) => i.symbol === selectedSymbol) || instruments[0];
+    instruments.find((instrument) => instrument.id === selectedStockId);
 
-  // Refresh OrderBook and RecentTrades when selected instrument changes
   useEffect(() => {
-    if (activeInstrument) {
-      setOrderBook(generateOrderBook(activeInstrument.price, 8));
-      setRecentTrades(generateRecentTrades(activeInstrument.price, 16));
-      setSelectedLimitPrice(activeInstrument.price);
-    }
-  }, [selectedSymbol]);
+    const controller = new AbortController();
+    setLoadingStocks(true);
+    setStockError("");
+    setInstruments([]);
+    setSelectedStockId(null);
 
-  // Simulated live market price ticks
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setInstruments((prevInstruments) => {
-        return prevInstruments.map((inst) => {
-          if (inst.symbol === selectedSymbol) {
-            // Subtle random walk tick between -0.15% and +0.15%
-            const pctChange = (Math.random() - 0.49) * 0.003;
-            const delta = +(inst.price * pctChange).toFixed(2);
-            const newPrice = +(inst.price + delta).toFixed(2);
-            const newHigh = Math.max(inst.high, newPrice);
-            const newLow = Math.min(inst.low, newPrice);
-            const newTotalChange = +(newPrice - inst.prevClose).toFixed(2);
-            const newTotalPercent = +((newTotalChange / inst.prevClose) * 100).toFixed(2);
-
-            return {
-              ...inst,
-              price: newPrice,
-              change: newTotalChange,
-              changePercent: newTotalPercent,
-              high: newHigh,
-              low: newLow
-            };
+    async function loadStocks() {
+      try {
+        const stocks = await request("/api/stocks", {
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            "ngrok-skip-browser-warning": "true"
           }
-          return inst;
         });
-      });
-
-      // Also occasionally add a simulated trade to RecentTrades
-      if (Math.random() > 0.4 && activeInstrument) {
-        const newTrade = generateSingleTrade(activeInstrument.price);
-        setRecentTrades((prev) => [newTrade, ...prev.slice(0, 24)]);
+        if (!Array.isArray(stocks)) throw new Error("Unexpected stock list response.");
+        if (controller.signal.aborted) return;
+        setInstruments(stocks);
+        setSelectedStockId(stocks[0]?.id ?? null);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setStockError(error.details?.errorMessage || error.message);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoadingStocks(false);
       }
+    }
 
-      // Slightly perturb order book prices around new price
-      if (activeInstrument) {
-        setOrderBook(generateOrderBook(activeInstrument.price, 8));
-      }
-    }, 3800);
+    loadStocks();
+    return () => controller.abort();
+  }, [authToken]);
 
-    return () => clearInterval(timer);
-  }, [selectedSymbol, activeInstrument?.price]);
-
-  const handleSelectInstrument = (symbol) => {
-    setSelectedSymbol(symbol);
+  const handleSelectInstrument = (stockId) => {
+    setSelectedStockId(stockId);
     setShowMobileMarketWatch(false);
-  };
-
-  const handleSelectPriceFromBook = (price) => {
-    setSelectedLimitPrice(price);
-  };
-
-  const handleOrderSubmitted = (order) => {
-    // Add trade to recent trades list
-    setRecentTrades((prev) => [
-      {
-        id: `trd-${Date.now()}`,
-        price: order.price,
-        quantity: order.quantity,
-        time: new Date().toLocaleTimeString(),
-        side: order.side.toLowerCase()
-      },
-      ...prev
-    ]);
   };
 
   return (
     <div className="flex flex-col h-screen w-screen bg-apex-bg text-apex-text overflow-hidden">
       {/* 1. Global Navbar */}
       <Navbar
+        walletRefresh={walletRefresh}
+        onWalletBalanceChange={setWalletBalance}
         onOpenOrders={() => setIsOrdersModalOpen(true)}
         onSelectMarketTab={() => setShowMobileMarketWatch((prev) => !prev)}
         activeNavTab="trading"
@@ -125,7 +90,9 @@ export default function TradingTerminal() {
         >
           <MarketWatch
             instruments={instruments}
-            selectedSymbol={selectedSymbol}
+            selectedStockId={selectedStockId}
+            loading={loadingStocks}
+            error={stockError}
             onSelectInstrument={handleSelectInstrument}
           />
         </aside>
@@ -173,11 +140,7 @@ export default function TradingTerminal() {
                   bottomTab === "orderbook" ? "block" : "hidden lg:block"
                 }`}
               >
-                <OrderBook
-                  orderBook={orderBook}
-                  currentPrice={activeInstrument?.price}
-                  onSelectPrice={handleSelectPriceFromBook}
-                />
+                <OrderBook />
               </div>
 
               {/* Recent Trades: Visible always on lg+, controlled by tab on mobile/md */}
@@ -186,7 +149,7 @@ export default function TradingTerminal() {
                   bottomTab === "trades" ? "block" : "hidden lg:block"
                 }`}
               >
-                <RecentTrades trades={recentTrades} />
+                <RecentTrades />
               </div>
             </div>
           </div>
@@ -194,11 +157,16 @@ export default function TradingTerminal() {
 
         {/* Right Panel: Order Entry Form */}
         <aside className="w-80 lg:w-88 shrink-0 h-full border-l border-apex-border bg-apex-panel hidden sm:block">
-          <OrderEntry
-            instrument={activeInstrument}
-            selectedLimitPrice={selectedLimitPrice}
-            onOrderSuccess={handleOrderSubmitted}
-          />
+          {activeInstrument ? (
+            <OrderEntry
+              key={activeInstrument.id}
+              instrument={activeInstrument}
+              walletBalance={walletBalance}
+              onOrderSuccess={() => setWalletRefresh((count) => count + 1)}
+            />
+          ) : (
+            <div className="p-4 text-center text-xs text-slate-500">Select a stock to enter an order.</div>
+          )}
         </aside>
       </div>
 

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -9,13 +9,17 @@ import {
   ChevronDown,
   Activity,
   Layers,
-  ShieldAlert,
   Briefcase
 } from "lucide-react";
 import WalletDropdown from "./WalletDropdown";
 
-export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab = "trading" }) {
-  const { currentUser, logout, demoBalance, simulatedOrders } = useAuth();
+export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab = "trading", walletRefresh, onWalletBalanceChange }) {
+  const { currentUser, logout, simulatedOrders } = useAuth();
+  const [walletBalance, setWalletBalance] = useState(null);
+  const handleWalletBalanceChange = useCallback((balance) => {
+    setWalletBalance(balance);
+    onWalletBalanceChange?.(balance);
+  }, [onWalletBalanceChange]);
   const navigate = useNavigate();
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef(null);
@@ -116,7 +120,7 @@ export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab =
 
       {/* Right: Wallet + Profile + Logout */}
       <div className="flex items-center gap-3">
-        <WalletDropdown />
+        <WalletDropdown refreshVersion={walletRefresh} onBalanceChange={handleWalletBalanceChange} />
 
         {/* User Profile Dropdown */}
         <div className="relative" ref={profileRef}>
@@ -139,17 +143,13 @@ export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab =
               <div className="px-3.5 py-2.5 border-b border-apex-border">
                 <div className="font-medium text-white">{displayName}</div>
                 <div className="text-[11px] text-slate-400 font-mono truncate">{currentUser?.email}</div>
-                <div className="mt-1.5 inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
-                  <ShieldAlert className="w-3 h-3 text-amber-400" />
-                  Frontend Simulation Only
-                </div>
               </div>
 
               <div className="px-3.5 py-2 border-b border-apex-border space-y-1">
                 <div className="flex justify-between text-slate-400">
                   <span>Buying Power:</span>
                   <span className="font-mono text-emerald-400 font-medium">
-                    ₹{demoBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                    {walletBalance == null ? "—" : `₹${walletBalance.toFixed(2)}`}
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-400">

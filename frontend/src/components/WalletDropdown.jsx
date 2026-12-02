@@ -4,7 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { request } from "../services/apiClient";
 import WalletModal, { extractBalanceFromResponse } from "./WalletModal";
 
-export default function WalletDropdown() {
+export default function WalletDropdown({ refreshVersion, onBalanceChange }) {
   const { authToken } = useAuth();
   const [balance, setBalance] = useState(0);
   const [loadingBalance, setLoadingBalance] = useState(false);
@@ -12,11 +12,14 @@ export default function WalletDropdown() {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [modalState, setModalState] = useState({ isOpen: false, mode: "deposit" });
   const containerRef = useRef(null);
+  const latestRequest = useRef(0);
 
   const fetchBalance = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     const token = authToken || window.localStorage.getItem("token");
     if (!token) {
       setBalance(0);
+      onBalanceChange?.(null);
       return;
     }
 
@@ -24,6 +27,7 @@ export default function WalletDropdown() {
     setBalanceError("");
     try {
       const responseData = await request("/wallet/balance", {
+        cache: "no-store",
         method: "GET",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -32,20 +36,21 @@ export default function WalletDropdown() {
       });
 
       const fetchedBalance = extractBalanceFromResponse(responseData);
-      if (typeof fetchedBalance === "number" && Number.isFinite(fetchedBalance)) {
+      if (requestId === latestRequest.current && typeof fetchedBalance === "number" && Number.isFinite(fetchedBalance)) {
         setBalance(fetchedBalance);
+        onBalanceChange?.(fetchedBalance);
       }
     } catch (err) {
-      setBalanceError(err?.message || "Failed to load balance");
+      if (requestId === latestRequest.current) setBalanceError(err?.message || "Failed to load balance");
     } finally {
-      setLoadingBalance(false);
+      if (requestId === latestRequest.current) setLoadingBalance(false);
     }
-  }, [authToken]);
+  }, [authToken, onBalanceChange]);
 
   useEffect(() => {
-    setBalance(0);
     fetchBalance();
-  }, [fetchBalance]);
+    return () => { latestRequest.current += 1; };
+  }, [fetchBalance, refreshVersion]);
 
   useEffect(() => {
     function handleClickOutside(e) {
@@ -73,6 +78,7 @@ export default function WalletDropdown() {
   const handleTransactionSuccess = ({ updatedBalance }) => {
     if (typeof updatedBalance === "number" && Number.isFinite(updatedBalance)) {
       setBalance(updatedBalance);
+      onBalanceChange?.(updatedBalance);
     }
     fetchBalance();
   };

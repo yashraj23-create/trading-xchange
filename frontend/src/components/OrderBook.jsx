@@ -9,8 +9,12 @@ export default function OrderBook({
 
   if (!orderBook) {
     return (
-      <div className="p-4 text-xs text-slate-500 text-center">
-        Loading simulated order book...
+      <div className="flex flex-col h-full bg-apex-panel border-r border-apex-border select-none">
+        <div className="p-2.5 border-b border-apex-border flex items-center gap-1.5">
+          <Layers className="w-3.5 h-3.5 text-blue-400" />
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">Order Book</span>
+        </div>
+        <div className="p-4 text-xs text-slate-500 text-center">Order book data unavailable</div>
       </div>
     );
   }

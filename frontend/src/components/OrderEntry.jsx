@@ -1,13 +1,17 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
-import { AlertCircle, CheckCircle, ShieldAlert } from "lucide-react";
+import { AlertCircle, CheckCircle } from "lucide-react";
+import { request } from "../services/apiClient";
 
 export default function OrderEntry({
   instrument,
   selectedLimitPrice,
+  walletBalance,
   onOrderSuccess
 }) {
-  const { demoBalance, placeSimulatedOrder } = useAuth();
+  const { authToken } = useAuth();
+  const pendingOrder = useRef(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const [side, setSide] = useState("BUY"); // 'BUY' | 'SELL'
   const [orderType, setOrderType] = useState("Limit"); // 'Limit' | 'Market'
@@ -23,34 +27,31 @@ export default function OrderEntry({
       setLimitPrice(String(selectedLimitPrice));
       setOrderType("Limit");
     } else if (instrument) {
-      setLimitPrice(String(instrument.price));
+      setLimitPrice(instrument.currentPrice == null ? "" : String(instrument.currentPrice));
     }
-  }, [selectedLimitPrice, instrument?.symbol, instrument?.price]);
+  }, [selectedLimitPrice, instrument]);
 
   // Effective execution price for estimation
   const effectivePrice =
     orderType === "Market"
-      ? instrument?.price || 0
-      : parseFloat(limitPrice) || instrument?.price || 0;
+      ? instrument?.currentPrice || 0
+      : parseFloat(limitPrice) || instrument?.currentPrice || 0;
 
-  const numQuantity = parseFloat(quantity) || 0;
+  const numQuantity = Number(quantity);
   const estimatedValue = +(effectivePrice * numQuantity).toFixed(2);
-  const estimatedFee = +(estimatedValue * 0.001).toFixed(2); // 0.1% simulated fee
-  const totalCost = +(estimatedValue + estimatedFee).toFixed(2);
 
-  // Quick percentage allocation based on simulated balance
   const handleQuickPercent = (percent) => {
-    if (!effectivePrice || effectivePrice <= 0) return;
-    const targetBudget = (demoBalance * (percent / 100)) / (1 + 0.001);
-    const calculatedQty = Math.floor(targetBudget / effectivePrice);
-    setQuantity(String(Math.max(1, calculatedQty)));
+    if (!effectivePrice || walletBalance == null) return;
+    const price = orderType === "Market" ? Math.ceil(effectivePrice * 10500) / 10000 : effectivePrice;
+    const calculatedQty = Math.floor((walletBalance * percent / 100) / price);
+    setQuantity(String(calculatedQty));
     if (errors.quantity) setErrors((prev) => ({ ...prev, quantity: null }));
   };
 
   const validate = () => {
     const errs = {};
-    if (!quantity || isNaN(numQuantity) || numQuantity <= 0) {
-      errs.quantity = "Enter a valid quantity greater than 0";
+    if (!Number.isSafeInteger(numQuantity) || numQuantity <= 0) {
+      errs.quantity = "Enter a positive whole number of shares";
     }
 
     if (orderType === "Limit") {
@@ -58,10 +59,12 @@ export default function OrderEntry({
       if (!limitPrice || isNaN(parsedPrice) || parsedPrice <= 0) {
         errs.limitPrice = "Enter a valid limit price";
       }
+    } else if (effectivePrice <= 0) {
+      errs.balance = "A current price is required for a market order.";
     }
 
-    if (side === "BUY" && totalCost > demoBalance) {
-      errs.balance = `Insufficient demo buying power (₹${demoBalance.toFixed(2)})`;
+    if (!authToken) {
+      errs.balance = "Sign in to submit an order.";
     }
 
     setErrors(errs);
@@ -75,34 +78,45 @@ export default function OrderEntry({
     }
   };
 
-  const handleConfirmOrder = () => {
-    setShowConfirmModal(false);
-
-    // Place simulated order
-    const executed = placeSimulatedOrder({
-      symbol: instrument.symbol,
+  const handleConfirmOrder = async () => {
+    if (submitting) return;
+    const order = {
+      stockId: instrument.id,
       side,
-      type: orderType,
+      orderType: orderType.toUpperCase(),
       quantity: numQuantity,
-      price: effectivePrice,
-      total: totalCost
-    });
-
-    // Simulated toast notification
-    setNotification({
-      type: "success",
-      title: "Simulated Order Submitted",
-      message: `${side} ${numQuantity} ${instrument.symbol} @ ₹${effectivePrice.toFixed(2)} (${orderType})`
-    });
-
-    if (onOrderSuccess) {
-      onOrderSuccess(executed);
+      ...(orderType === "Limit" ? { price: Number(limitPrice) } : {})
+    };
+    const payload = JSON.stringify(order);
+    if (pendingOrder.current?.payload !== payload) {
+      pendingOrder.current = { payload, key: crypto.randomUUID() };
     }
-
-    // Auto clear notification after 4 seconds
-    setTimeout(() => {
-      setNotification(null);
-    }, 4500);
+    setSubmitting(true);
+    setNotification(null);
+    try {
+      const savedOrder = await request("/api/orders", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          "Idempotency-Key": pendingOrder.current.key,
+          "ngrok-skip-browser-warning": "true"
+        },
+        body: order
+      });
+      if (!savedOrder?.id || !savedOrder?.status) throw new Error("Unexpected order response.");
+      pendingOrder.current = null;
+      setNotification({
+        title: "Order Accepted",
+        message: `${side} ${numQuantity} ${instrument.symbol} · ${savedOrder.status.replaceAll("_", " ")}`
+      });
+      onOrderSuccess?.(savedOrder);
+      setTimeout(() => setNotification(null), 4500);
+    } catch (error) {
+      setErrors({ balance: error.details?.errorMessage || error.details?.message || error.message });
+    } finally {
+      setSubmitting(false);
+      setShowConfirmModal(false);
+    }
   };
 
   return (
@@ -113,7 +127,7 @@ export default function OrderEntry({
           Order Entry
         </span>
         <span className="text-[10px] font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-          Simulated Trading Only
+          Exchange Order
         </span>
       </div>
 
@@ -191,13 +205,13 @@ export default function OrderEntry({
               <label className="text-[11px] font-medium text-slate-300">
                 Limit Price (INR)
               </label>
-              <button
+              {instrument.currentPrice != null && <button
                 type="button"
-                onClick={() => setLimitPrice(String(instrument.price))}
+                onClick={() => setLimitPrice(String(instrument.currentPrice))}
                 className="text-[10px] text-blue-400 hover:text-blue-300 font-mono"
               >
-                Last: ₹{instrument?.price.toFixed(2)}
-              </button>
+                Last: ₹{instrument.currentPrice.toFixed(2)}
+              </button>}
             </div>
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 font-mono text-xs">
@@ -257,6 +271,7 @@ export default function OrderEntry({
                 key={pct}
                 type="button"
                 onClick={() => handleQuickPercent(pct)}
+                disabled={side !== "BUY" || walletBalance == null}
                 className="py-1 rounded bg-apex-bg border border-apex-border hover:border-slate-600 text-[10px] font-mono text-slate-300 hover:text-white transition-colors"
               >
                 {pct}%
@@ -268,7 +283,7 @@ export default function OrderEntry({
         {/* Dynamic Order Calculation Breakdown */}
         <div className="p-3 bg-apex-card rounded-lg border border-apex-border space-y-1.5 text-xs font-mono">
           <div className="flex justify-between text-slate-400">
-            <span>Execution Price:</span>
+            <span>{orderType === "Market" ? "Reference Price:" : "Limit Price:"}</span>
             <span className="text-white tabular-numbers">
               {orderType === "Market" ? `Market (~₹${effectivePrice.toFixed(2)})` : `₹${effectivePrice.toFixed(2)}`}
             </span>
@@ -276,14 +291,6 @@ export default function OrderEntry({
           <div className="flex justify-between text-slate-400">
             <span>Estimated Value:</span>
             <span className="text-white tabular-numbers">₹{estimatedValue.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
-          </div>
-          <div className="flex justify-between text-slate-400">
-            <span>Simulated Fee (0.1%):</span>
-            <span className="text-white tabular-numbers">₹{estimatedFee.toFixed(2)}</span>
-          </div>
-          <div className="pt-1.5 border-t border-apex-border flex justify-between font-semibold">
-            <span className="text-slate-300">Total Estimated:</span>
-            <span className="text-blue-400 tabular-numbers">₹{totalCost.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
           </div>
         </div>
 
@@ -307,7 +314,7 @@ export default function OrderEntry({
         </button>
 
         <div className="text-[10px] text-center text-slate-500 font-mono">
-          Demo Trading • No real capital is ever risked
+          Buy orders reserve available wallet funds
         </div>
       </form>
 
@@ -317,7 +324,7 @@ export default function OrderEntry({
           <div className="w-full max-w-sm bg-apex-card border border-apex-border rounded-xl p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-apex-border">
               <h3 className="font-semibold text-white text-sm">
-                Confirm Simulated Order
+                Confirm Order
               </h3>
               <span
                 className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
@@ -328,17 +335,14 @@ export default function OrderEntry({
               </span>
             </div>
 
-            <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded text-[11px] text-amber-300 flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-              <span>
-                This is a simulated demo transaction. No real order is routed to market.
-              </span>
-            </div>
+            {orderType === "Market" && (
+              <p className="text-xs text-amber-300">Market orders are accepted and reserved. Automatic execution is pending.</p>
+            )}
 
             <div className="space-y-2 text-xs font-mono">
               <div className="flex justify-between py-1 border-b border-apex-border/40">
                 <span className="text-slate-400">Instrument:</span>
-                <span className="font-bold text-white">{instrument.symbol} ({instrument.name})</span>
+                <span className="font-bold text-white">{instrument.symbol} ({instrument.companyName})</span>
               </div>
               <div className="flex justify-between py-1 border-b border-apex-border/40">
                 <span className="text-slate-400">Order Type:</span>
@@ -353,14 +357,15 @@ export default function OrderEntry({
                 <span className="text-white">₹{effectivePrice.toFixed(2)}</span>
               </div>
               <div className="flex justify-between py-1 text-sm font-semibold pt-2">
-                <span className="text-slate-300">Total Simulated:</span>
-                <span className="text-blue-400">₹{totalCost.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+                <span className="text-slate-300">Estimated Value:</span>
+                <span className="text-blue-400">₹{estimatedValue.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 pt-2">
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => setShowConfirmModal(false)}
                 className="py-2 px-3 rounded bg-apex-bg border border-apex-border hover:bg-apex-hover text-xs font-medium text-slate-300"
               >
@@ -368,12 +373,13 @@ export default function OrderEntry({
               </button>
               <button
                 type="button"
+                disabled={submitting}
                 onClick={handleConfirmOrder}
                 className={`py-2 px-3 rounded text-xs font-medium font-mono text-white ${
                   side === "BUY" ? "bg-emerald-600 hover:bg-emerald-500" : "bg-rose-600 hover:bg-rose-500"
                 }`}
               >
-                Confirm {side}
+                {submitting ? "Submitting…" : `Confirm ${side}`}
               </button>
             </div>
           </div>
