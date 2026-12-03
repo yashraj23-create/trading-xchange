@@ -21,11 +21,11 @@ public class Trade {
     private UUID id;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "buy_order_id", nullable = false)
+    @JoinColumn(name = "buy_order_id")
     private Order buyOrder;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "sell_order_id", nullable = false)
+    @JoinColumn(name = "sell_order_id")
     private Order sellOrder;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -33,11 +33,11 @@ public class Trade {
     private Stock stock;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "buyer_id", nullable = false)
+    @JoinColumn(name = "buyer_id")
     private User buyer;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "seller_id", nullable = false)
+    @JoinColumn(name = "seller_id")
     private User seller;
 
     @Column(nullable = false, precision = 19, scale = 4)

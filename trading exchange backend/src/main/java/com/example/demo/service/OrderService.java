@@ -23,6 +23,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
@@ -30,12 +32,17 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.IntStream;
 
 @Service
 @RequiredArgsConstructor
@@ -53,9 +60,78 @@ public class OrderService {
     private final TradeRepo tradeRepo;
     private final OrderMapper orderMapper;
 
+    private static final int MAX_RESTING_BOTS = 1_000;
+    private static final int MAX_RECENT_BOTS = 4_096;
+    private final Map<UUID, BotState> botStates = new ConcurrentHashMap<>();
+    private final List<ReentrantLock> matchingLocks = IntStream.range(0, 256)
+            .mapToObj(index -> new ReentrantLock()).toList();
+
+    private record BotState(List<BotOrder> resting, Map<UUID, BotReceipt> recent) {}
+    private record BotReceipt(PlaceOrderRequest request, BotSubmission submission) {}
+    private record BotOrder(UUID key, OrderSide side, BigDecimal price, long quantity,
+                            long remaining, Instant createdAt) {
+        Order restore(Stock stock) {
+            return Order.builder().idempotencyKey(key).stock(stock).side(side).price(price)
+                    .quantity(quantity).remainingQty(remaining).createdAt(createdAt)
+                    .orderType(OrderType.LIMIT).build();
+        }
+
+        static BotOrder snapshot(Order order) {
+            return new BotOrder(order.getIdempotencyKey(), order.getSide(), order.getPrice(),
+                    order.getQuantity(), order.getRemainingQty(), order.getCreatedAt());
+        }
+    }
+
+    public record BotSubmission(UUID requestId, long remainingQuantity, OrderStatus status) {}
+
+    @Transactional
+    public BotSubmission submitBotOrder(PlaceOrderRequest request, UUID key) {
+        validateSubmission(request, key);
+        if (request.orderType() != OrderType.LIMIT
+                || notional(request.price(), request.quantity()).compareTo(MAX_NOTIONAL_EXCLUSIVE) >= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provide a supported limit order");
+        }
+        lockMatching(request.stockId());
+        Stock stock = lockStock(request.stockId());
+        if (!"ACTIVE".equalsIgnoreCase(stock.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Stock is not tradable");
+        }
+        BotState state = botStates.getOrDefault(stock.getId(), new BotState(List.of(), Map.of()));
+        BotReceipt receipt = state.recent().get(key);
+        if (receipt != null) {
+            if (!receipt.request().equals(request)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulator key already used for another order");
+            }
+            return receipt.submission();
+        }
+        if (state.resting().stream().anyMatch(order -> order.key().equals(key))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulator order is already resting");
+        }
+        Order incoming = Order.builder().stock(stock).side(request.side()).orderType(OrderType.LIMIT)
+                .idempotencyKey(key).price(request.price().setScale(4)).quantity(request.quantity())
+                .remainingQty(request.quantity()).status(OrderStatus.OPEN).build();
+        matchLimitOrder(incoming, activeOrders(stock.getId()), request);
+        return new BotSubmission(key, incoming.getRemainingQty(), incoming.getStatus());
+    }
+
+    private void lockMatching(UUID stockId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        ReentrantLock lock = matchingLocks.get(Math.floorMod(stockId.hashCode(), matchingLocks.size()));
+        lock.lock();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                lock.unlock();
+            }
+        });
+    }
+
     @Transactional
     public Submission submitOrder(PlaceOrderRequest request, UUID idempotencyKey, User user) {
         validateSubmission(request, idempotencyKey);
+        lockMatching(request.stockId());
         Stock stock = lockStock(request.stockId());
 
         var previous = orderRepo.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey);
@@ -110,6 +186,7 @@ public class OrderService {
     @Transactional
     public OrderResponse placeLimitOrder(CreateOrderRequest request, User user) {
         validateLimitOrder(request);
+        lockMatching(request.getStockId());
         Stock stock = lockStock(request.getStockId());
         List<Order> active = activeOrders(stock.getId());
 
@@ -126,17 +203,28 @@ public class OrderService {
         OrderBook book = new OrderBook();
         Map<String, Order> ordersById = new HashMap<>();
         List<com.example.demo.matching.Trade> fills = new ArrayList<>();
-        for (Order order : active) {
+        UUID stockId = incoming.getStock().getId();
+        boolean simulator = incoming.getUser() == null;
+        BotState state = botStates.get(stockId);
+        List<Order> resting = active;
+        if (state != null && !state.resting().isEmpty()) {
+            resting = new ArrayList<>(active);
+            for (BotOrder order : state.resting()) {
+                resting.add(order.restore(incoming.getStock()));
+            }
+            resting.sort(Comparator.comparing(Order::getCreatedAt).thenComparing(OrderService::bookId));
+        }
+        for (Order order : resting) {
             if (order.getOrderType() == OrderType.LIMIT) {
-                String orderId = order.getId().toString();
+                String orderId = bookId(order);
                 ordersById.put(orderId, order);
                 fills.addAll(book.submit(toMatchingOrder(order, orderId)));
             }
         }
 
         Instant acceptedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        if (!active.isEmpty() && !acceptedAt.isAfter(active.getLast().getCreatedAt())) {
-            acceptedAt = active.getLast().getCreatedAt().plus(1, ChronoUnit.MICROS);
+        if (!resting.isEmpty() && !acceptedAt.isAfter(resting.getLast().getCreatedAt())) {
+            acceptedAt = resting.getLast().getCreatedAt().plus(1, ChronoUnit.MICROS);
         }
         incoming.setCreatedAt(acceptedAt);
         String incomingBookId = "incoming";
@@ -145,43 +233,87 @@ public class OrderService {
 
         // Wallet locks are acquired in a consistent order across all stocks.
         TreeSet<UUID> walletOwners = new TreeSet<>();
-        UUID userId = incoming.getUser().getId();
-        if (incoming.getSide() == OrderSide.BUY || request != null) {
+        UUID userId = simulator ? null : incoming.getUser().getId();
+        if (!simulator && (incoming.getSide() == OrderSide.BUY || request != null)) {
             walletOwners.add(userId);
         }
         for (var fill : fills) {
-            UUID buyerId = ordersById.get(fill.buyOrderId).getUser().getId();
-            UUID sellerId = ordersById.get(fill.sellOrderId).getUser().getId();
-            walletOwners.add(buyerId);
-            walletOwners.add(sellerId);
+            User buyer = ordersById.get(fill.buyOrderId).getUser();
+            User seller = ordersById.get(fill.sellOrderId).getUser();
+            if (buyer != null) {
+                walletOwners.add(buyer.getId());
+            }
+            if (seller != null) {
+                walletOwners.add(seller.getId());
+            }
         }
         Map<UUID, Wallet> wallets = new HashMap<>();
         for (UUID owner : walletOwners) {
             wallets.put(owner, lockWallet(owner));
         }
-        if (request != null) {
+        if (!simulator && request != null) {
             var previous = orderRepo.findByUserIdAndIdempotencyKey(userId, incoming.getIdempotencyKey());
             if (previous.isPresent()) {
                 return replaySubmission(previous.get(), request);
             }
         }
 
-        if (incoming.getSide() == OrderSide.BUY) {
-            reserveCash(wallets.get(userId), notional(incoming.getPrice(), incoming.getQuantity()));
-        } else {
-            verifyAvailableShares(incoming, active);
+        if (!simulator) {
+            if (incoming.getSide() == OrderSide.BUY) {
+                reserveCash(wallets.get(userId), notional(incoming.getPrice(), incoming.getQuantity()));
+            } else {
+                verifyAvailableShares(incoming, active);
+            }
+            orderRepo.save(incoming);
         }
 
-        orderRepo.save(incoming);
         for (var fill : fills) {
             Order buy = ordersById.get(fill.buyOrderId);
             Order sell = ordersById.get(fill.sellOrderId);
-            if (buy.getUser().getId().equals(sell.getUser().getId())) {
+            if (buy.getUser() != null && sell.getUser() != null
+                    && buy.getUser().getId().equals(sell.getUser().getId())) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Self-trades are prohibited");
             }
             settle(buy, sell, fill.price, fill.quantity, wallets);
         }
-        return new Submission(orderMapper.toResponse(incoming), false);
+        if (simulator || state != null) {
+            publishBotState(stockId, ordersById, simulator ? incoming : null, request, state);
+        }
+        return simulator ? null : new Submission(orderMapper.toResponse(incoming), false);
+    }
+
+    private static String bookId(Order order) {
+        return order.getUser() == null ? "simulator:" + order.getIdempotencyKey() : order.getId().toString();
+    }
+
+    private void publishBotState(UUID stockId, Map<String, Order> orders, Order incoming,
+                                 PlaceOrderRequest request, BotState previous) {
+        var resting = orders.values().stream()
+                .filter(order -> order.getUser() == null && order.getRemainingQty() > 0)
+                .map(BotOrder::snapshot)
+                .toList();
+        if (resting.size() > MAX_RESTING_BOTS) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Simulator resting order limit reached");
+        }
+        Map<UUID, BotReceipt> recent = new LinkedHashMap<>();
+        if (previous != null) {
+            recent.putAll(previous.recent());
+        }
+        if (incoming != null) {
+            UUID key = incoming.getIdempotencyKey();
+            recent.put(key, new BotReceipt(request,
+                    new BotSubmission(key, incoming.getRemainingQty(), incoming.getStatus())));
+            if (recent.size() > MAX_RECENT_BOTS) {
+                recent.remove(recent.keySet().iterator().next());
+            }
+        }
+        BotState next = new BotState(resting, recent);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                botStates.put(stockId, next);
+            }
+        });
     }
 
     private void reserveCash(Wallet wallet, BigDecimal amount) {
@@ -256,35 +388,45 @@ public class OrderService {
 
     private void settle(Order buy, Order sell, BigDecimal price, long quantity, Map<UUID, Wallet> wallets) {
         BigDecimal proceeds = notional(price, quantity);
-        Wallet buyerWallet = wallets.get(buy.getUser().getId());
-        Wallet sellerWallet = wallets.get(sell.getUser().getId());
-        BigDecimal priceImprovement = notional(buy.getPrice(), quantity).subtract(proceeds);
-        buyerWallet.setBalance(buyerWallet.getBalance().add(priceImprovement));
-        sellerWallet.setBalance(sellerWallet.getBalance().add(proceeds));
-
+        User buyerUser = buy.getUser();
+        User sellerUser = sell.getUser();
         Stock stock = buy.getStock();
-        Portfolio seller = portfolioRepo.findByUserIdAndStockId(sell.getUser().getId(), stock.getId())
-                .orElseThrow(() -> new IllegalStateException("Seller portfolio is missing"));
-        if (seller.getQuantity() < quantity) {
-            throw new IllegalStateException("Seller holdings are below the reserved quantity");
+        if (buyerUser != null) {
+            Wallet wallet = wallets.get(buyerUser.getId());
+            BigDecimal priceImprovement = notional(buy.getPrice(), quantity).subtract(proceeds);
+            wallet.setBalance(wallet.getBalance().add(priceImprovement));
+            creditShares(buyerUser, stock, quantity, proceeds);
         }
-        seller.setQuantity(seller.getQuantity() - quantity);
-        Portfolio buyer = portfolioRepo.findByUserIdAndStockId(buy.getUser().getId(), stock.getId())
-                .orElseGet(() -> Portfolio.builder().user(buy.getUser()).stock(stock)
+        if (sellerUser != null) {
+            Wallet wallet = wallets.get(sellerUser.getId());
+            wallet.setBalance(wallet.getBalance().add(proceeds));
+            Portfolio seller = portfolioRepo.findByUserIdAndStockId(sellerUser.getId(), stock.getId())
+                    .orElseThrow(() -> new IllegalStateException("Seller portfolio is missing"));
+            if (seller.getQuantity() < quantity) {
+                throw new IllegalStateException("Seller holdings are below the reserved quantity");
+            }
+            seller.setQuantity(seller.getQuantity() - quantity);
+        }
+
+        applyFill(buy, quantity);
+        applyFill(sell, quantity);
+        stock.setCurrentPrice(price);
+        tradeRepo.save(Trade.builder().buyOrder(buyerUser == null ? null : buy)
+                .sellOrder(sellerUser == null ? null : sell).stock(stock).buyer(buyerUser).seller(sellerUser)
+                .price(price).quantity(quantity).tradeTime(Instant.now()).build());
+    }
+
+    private void creditShares(User user, Stock stock, long quantity, BigDecimal proceeds) {
+        Portfolio buyer = portfolioRepo.findByUserIdAndStockId(user.getId(), stock.getId())
+                .orElseGet(() -> Portfolio.builder().user(user).stock(stock)
                         .quantity(0L).averageBuyPrice(BigDecimal.ZERO).build());
         long newQuantity = Math.addExact(buyer.getQuantity(), quantity);
-        BigDecimal existingCost = buyer.getAverageBuyPrice() == null
-                ? BigDecimal.ZERO : notional(buyer.getAverageBuyPrice(), buyer.getQuantity());
+        BigDecimal existingCost = buyer.getAverageBuyPrice() == null ? BigDecimal.ZERO
+                : notional(buyer.getAverageBuyPrice(), buyer.getQuantity());
         buyer.setAverageBuyPrice(existingCost.add(proceeds)
                 .divide(BigDecimal.valueOf(newQuantity), 4, RoundingMode.HALF_UP));
         buyer.setQuantity(newQuantity);
         portfolioRepo.save(buyer);
-
-        applyFill(buy, quantity);
-        applyFill(sell, quantity);
-        tradeRepo.save(Trade.builder().buyOrder(buy).sellOrder(sell).stock(stock)
-                .buyer(buy.getUser()).seller(sell.getUser()).price(price)
-                .quantity(quantity).tradeTime(Instant.now()).build());
     }
 
     private void applyFill(Order order, long quantity) {

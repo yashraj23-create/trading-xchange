@@ -26,9 +26,11 @@ import java.time.Duration;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @EnabledIfEnvironmentVariable(named = "RUN_ORDER_POSTGRES_TEST", matches = "true")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"simulator.enabled=true", "simulator.api-key=integration-test-key"})
 class OrderSubmissionPostgresTest {
     @LocalServerPort
     private int port;
@@ -44,6 +46,55 @@ class OrderSubmissionPostgresTest {
     private JwtUtil jwt;
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Test
+    void simulatorSettlementPersistsAnAnonymousSideAndFeedsMarketData() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        User buyer = createTrader("sim-buyer-" + suffix, "600");
+        Stock stock = stocks.save(Stock.builder().symbol("BOT-" + suffix).companyName("Simulator test")
+                .totalShares(20L).status("ACTIVE").currentPrice(new BigDecimal("95")).build());
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            String base = "http://localhost:" + port;
+            var sell = HttpRequest.newBuilder(URI.create(base + "/api/bot/orders"))
+                    .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json")
+                    .header("Idempotency-Key", UUID.randomUUID().toString())
+                    .POST(HttpRequest.BodyPublishers.ofString("""
+                            {"stockId":"%s","side":"SELL","orderType":"LIMIT","quantity":5,"price":100}
+                            """.formatted(stock.getId())));
+            assertEquals(403, client.send(sell.build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            var accepted = client.send(sell.header("X-Simulator-Key", "integration-test-key").build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, accepted.statusCode(), accepted.body());
+            assertEquals(0, jdbc.queryForObject("select count(*) from orders where stock_id = ?",
+                    Integer.class, stock.getId()));
+            assertEquals(new BigDecimal("95.0000"), stocks.findById(stock.getId()).orElseThrow().getCurrentPrice());
+            var bought = client.send(orderRequest(buyer, stock, UUID.randomUUID(), "BUY", 110),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(201, bought.statusCode(), bought.body());
+            assertEquals(new BigDecimal("100.0000"), wallets.findByUserId(buyer.getId()).orElseThrow().getBalance());
+            assertEquals(new BigDecimal("100.0000"), stocks.findById(stock.getId()).orElseThrow().getCurrentPrice());
+            assertEquals(1, jdbc.queryForObject("""
+                    select count(*) from trades
+                    where stock_id = ? and buyer_id = ? and seller_id is null and sell_order_id is null
+                    """, Integer.class, stock.getId(), buyer.getId()));
+
+            for (String path : java.util.List.of("/trade/" + stock.getId(),
+                    "/trade/" + stock.getId() + "/candles", "/portfolio")) {
+                var request = HttpRequest.newBuilder(URI.create(base + path))
+                        .header("Authorization", "Bearer " + jwt.generateToken(new UserPrinciple(buyer))).build();
+                var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, response.statusCode(), response.body());
+                assertTrue(response.body().contains("100"), response.body());
+            }
+        } finally {
+            jdbc.update("delete from trades where stock_id = ?", stock.getId());
+            jdbc.update("delete from orders where stock_id = ?", stock.getId());
+            jdbc.update("delete from portfolios where stock_id = ?", stock.getId());
+            jdbc.update("delete from wallets where user_id = ?", buyer.getId());
+            stocks.deleteById(stock.getId());
+            users.deleteById(buyer.getId());
+        }
+    }
 
     @Test
     void matchingApiOrdersSettleCashAndSharesOnce() throws Exception {

@@ -4,11 +4,14 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.AuthenticationProvider;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -24,10 +27,24 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.AnyRequestMatcher;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+
 @Configuration
 @EnableWebSecurity
 @RequiredArgsConstructor
 public class SecurityConfig {
+    @Value("${simulator.enabled:false}")
+    private boolean simulatorEnabled;
+
+    @Value("${simulator.api-key:}")
+    private String simulatorKey;
+
+    private boolean validSimulatorKey(String supplied) {
+        return simulatorEnabled && !simulatorKey.isBlank() && supplied != null
+                && MessageDigest.isEqual(simulatorKey.getBytes(StandardCharsets.UTF_8),
+                        supplied.getBytes(StandardCharsets.UTF_8));
+    }
 
     @Autowired
     @Lazy
@@ -79,6 +96,17 @@ public class SecurityConfig {
                 )
 
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.POST, "/api/bot/orders")
+                        .access((authentication, context) -> new AuthorizationDecision(
+                                validSimulatorKey(context.getRequest().getHeader("X-Simulator-Key"))))
+                        .requestMatchers(HttpMethod.GET, "/api/stocks")
+                        .access((authentication, context) -> {
+                            var principal = authentication.get();
+                            return new AuthorizationDecision(
+                                    validSimulatorKey(context.getRequest().getHeader("X-Simulator-Key"))
+                                            || (principal != null && principal.isAuthenticated()
+                                                && !(principal instanceof AnonymousAuthenticationToken)));
+                        })
                         .requestMatchers(
                                 "/user/**",
                                 "/swagger-ui/**",
