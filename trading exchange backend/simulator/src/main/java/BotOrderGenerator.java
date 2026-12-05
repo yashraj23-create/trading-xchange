@@ -9,11 +9,14 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -35,8 +38,8 @@ public final class BotOrderGenerator {
     record Settings(URI exchange, String key, int rate, int concurrency, int tickMillis,
                     int minQuantity, int maxQuantity, double deviation, double buyProbability,
                     int refreshSeconds, int retries, int retryDelayMillis, long maxOrders) {
-        static Settings load() {
-            String key = System.getenv("SIMULATOR_API_KEY");
+        static Settings load(Properties local) {
+            String key = System.getenv().getOrDefault("SIMULATOR_API_KEY", local.getProperty("simulator.api-key"));
             if (key == null || key.isBlank()) {
                 throw new IllegalArgumentException("Set SIMULATOR_API_KEY");
             }
@@ -99,12 +102,25 @@ public final class BotOrderGenerator {
         slots = new Semaphore(settings.concurrency());
     }
 
-    public static void main(String[] args) throws InterruptedException {
-        if (!Boolean.getBoolean("simulator.enabled")) {
+    public static void main(String[] args) throws InterruptedException, IOException {
+        Path root = Path.of("").toAbsolutePath();
+        if (root.endsWith("simulator")) {
+            root = root.getParent();
+        }
+        Path config = root.resolve("config/application.properties");
+        Properties local = new Properties();
+        if (Files.isRegularFile(config)) {
+            try (var input = Files.newInputStream(config)) {
+                local.load(input);
+            }
+        }
+        String enabled = System.getenv().getOrDefault("SIMULATOR_ENABLED",
+                local.getProperty("simulator.enabled", "false"));
+        if (!Boolean.parseBoolean(System.getProperty("simulator.enabled", enabled))) {
             System.out.println("Simulator disabled. Set -Dsimulator.enabled=true to run.");
             return;
         }
-        new BotOrderGenerator(Settings.load()).run();
+        new BotOrderGenerator(Settings.load(local)).run();
     }
 
     void run() throws InterruptedException {
@@ -134,7 +150,7 @@ public final class BotOrderGenerator {
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdown);
             } catch (IllegalStateException ignored) {
-                // The JVM is already shutting down.
+                // During shutdown, Java no longer lets us remove the hook.
             }
         }
     }
@@ -202,7 +218,7 @@ public final class BotOrderGenerator {
         return List.copyOf(discovered);
     }
 
-    // Credits accrue at the configured rate and expire when workers are saturated.
+    // Each order uses one credit. Cap the balance so busy workers cannot build up a backlog.
     private double credits;
     private long lastTick = System.nanoTime();
 
@@ -259,6 +275,7 @@ public final class BotOrderGenerator {
 
     private void submit(Order order, UUID id) {
         try {
+            // Reuse the same request so retries keep the original order key.
             HttpRequest request = request("api/bot/orders")
                     .header("Content-Type", "application/json")
                     .header("Idempotency-Key", id.toString())

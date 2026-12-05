@@ -14,6 +14,24 @@ import java.util.List;
 
 @Repository
 public interface StockRepo extends JpaRepository<Stock, UUID> {
+    interface Quote {
+        UUID getId();
+        String getSymbol();
+        String getCompanyName();
+        String getStatus();
+        Long getTotalShares();
+        java.math.BigDecimal getCurrentPrice();
+    }
+
+    @Query(nativeQuery = true, value = """
+            select s.id, s.symbol, s.company_name as "companyName", s.status,
+                   s.total_shares as "totalShares",
+                   (select t.price from trades t where t.stock_id = s.id
+                    order by t.trade_time desc, t.id desc limit 1) as "currentPrice"
+            from stocks s where upper(s.status) = 'ACTIVE' order by s.symbol
+            """)
+    List<Quote> activeQuotes();
+
     List<Stock> findByStatusIgnoreCaseOrderBySymbolAsc(String status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

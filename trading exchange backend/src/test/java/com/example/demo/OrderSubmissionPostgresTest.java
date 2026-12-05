@@ -23,6 +23,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import com.example.demo.service.TradeService;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -46,6 +48,57 @@ class OrderSubmissionPostgresTest {
     private JwtUtil jwt;
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private TradeService trades;
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void candlesUseExecutedQuantitiesUtcAndStableTradeIds() {
+        var stock = stocks.saveAndFlush(Stock.builder().symbol(UUID.randomUUID().toString())
+                .companyName("Candles").totalShares(100L).build());
+        var other = stocks.saveAndFlush(Stock.builder().symbol(UUID.randomUUID().toString())
+                .companyName("Other").totalShares(100L).build());
+        Instant midnight = Instant.parse("2026-12-06T05:30:00+05:30");
+        Instant start = midnight.minusSeconds(60);
+        Instant end = midnight.plusSeconds(3601);
+        assertTrue(trades.history(stock.getId(), "1m", start, end).isEmpty());
+        fill(stock, 2, start, "105", 2);
+        fill(stock, 1, start, "100.1234", 1);
+        fill(stock, 3, midnight.minusSeconds(1), "98", 3);
+        fill(stock, 4, midnight.minusSeconds(1), "103", 4);
+        fill(other, 5, start, "999", 50);
+        fill(stock, 6, midnight, "101", 5);
+        fill(stock, 7, midnight.plusSeconds(300), "102", 6);
+        fill(stock, 8, midnight.plusSeconds(900), "104", 7);
+        fill(stock, 9, midnight.plusSeconds(3600), "106", 8);
+        fill(stock, 10, end, "999", 50);
+
+        var bars = trades.history(stock.getId(), "1m", start, end);
+        assertEquals(5, bars.size());
+        assertEquals(new TradeService.CandleResponse(start, new BigDecimal("100.1234"),
+                new BigDecimal("105.0000"), new BigDecimal("98.0000"), new BigDecimal("103.0000"),
+                BigDecimal.TEN), bars.getFirst());
+        var price = new BigDecimal("101.0000");
+        assertEquals(new TradeService.CandleResponse(midnight, price, price, price, price,
+                BigDecimal.valueOf(5)), bars.get(1));
+        assertTrue(trades.history(stock.getId(), "1m", midnight.plusSeconds(60),
+                midnight.plusSeconds(300)).isEmpty());
+        assertEquals(5, trades.history(stock.getId(), "5m", start, end).size());
+        assertEquals(4, trades.history(stock.getId(), "15m", start, end).size());
+        assertEquals(3, trades.history(stock.getId(), "1h", start, end).size());
+        var days = trades.history(stock.getId(), "1d", start, end);
+        assertEquals(2, days.size());
+        assertEquals(midnight.minusSeconds(86400), days.getFirst().timestamp());
+        assertEquals(midnight, days.getLast().timestamp());
+        assertEquals(BigDecimal.valueOf(26), days.getLast().volume());
+    }
+
+    private void fill(Stock stock, long id, Instant time, String price, long quantity) {
+        jdbc.update("insert into trades (id, stock_id, trade_time, price, quantity) values (?, ?, ?, ?, ?)",
+                new UUID(stock.getId().getMostSignificantBits(), id), stock.getId(),
+                java.sql.Timestamp.from(time), new BigDecimal(price), quantity);
+    }
 
     @Test
     void simulatorSettlementPersistsAnAnonymousSideAndFeedsMarketData() throws Exception {
@@ -78,13 +131,18 @@ class OrderSubmissionPostgresTest {
                     where stock_id = ? and buyer_id = ? and seller_id is null and sell_order_id is null
                     """, Integer.class, stock.getId(), buyer.getId()));
 
+            String history = "/api/stocks/" + stock.getId() + "/candles?interval=1m&from="
+                    + Instant.now().minusSeconds(120) + "&to=" + Instant.now();
             for (String path : java.util.List.of("/trade/" + stock.getId(),
-                    "/trade/" + stock.getId() + "/candles", "/portfolio")) {
+                    "/trade/" + stock.getId() + "/candles", history, "/portfolio")) {
                 var request = HttpRequest.newBuilder(URI.create(base + path))
                         .header("Authorization", "Bearer " + jwt.generateToken(new UserPrinciple(buyer))).build();
                 var response = client.send(request, HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, response.statusCode(), response.body());
                 assertTrue(response.body().contains("100"), response.body());
+                if (path.equals(history)) {
+                    assertTrue(response.body().contains("\"timestamp\":\""), response.body());
+                }
             }
         } finally {
             jdbc.update("delete from trades where stock_id = ?", stock.getId());

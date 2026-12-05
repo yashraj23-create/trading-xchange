@@ -8,7 +8,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "trades")
+@Table(name = "trades", indexes = @Index(name = "trades_stock_time_idx", columnList = "stock_id, trade_time, id"))
 @Getter
 @Setter
 @NoArgsConstructor

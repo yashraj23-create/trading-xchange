@@ -16,6 +16,10 @@ public class StockService {
     private final StockRepo stockRepo;
     private final StockMapper stockMapper;
 
+    public List<StockRepo.Quote> getActiveQuotes() {
+        return stockRepo.activeQuotes();
+    }
+
     public List<StockResponse> getActiveStocks() {
         return stockRepo.findByStatusIgnoreCaseOrderBySymbolAsc("ACTIVE").stream()
                 .map(stockMapper::toResponse)

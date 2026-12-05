@@ -2,7 +2,6 @@ package com.example.demo.service;
 
 import com.example.demo.Repository.StockRepo;
 import com.example.demo.Repository.TradeRepo;
-import com.example.demo.entity.Trade;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -11,7 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.LinkedHashMap;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -28,12 +27,25 @@ public class TradeService {
                             Origin buyOrigin, Origin sellOrigin) {}
 
     public record Candle(Instant start, BigDecimal open, BigDecimal high, BigDecimal low,
-                         BigDecimal close, BigDecimal volume) {
-        Candle add(Trade trade) {
-            BigDecimal price = trade.getPrice();
-            return new Candle(start, open, high.max(price), low.min(price), price,
-                    volume.add(BigDecimal.valueOf(trade.getQuantity())));
+                         BigDecimal close, BigDecimal volume) {}
+
+    public record CandleResponse(Instant timestamp, BigDecimal open, BigDecimal high,
+                                 BigDecimal low, BigDecimal close, BigDecimal volume) {}
+
+    private static final Map<String, Integer> INTERVALS = Map.of(
+            "1m", 60, "5m", 300, "15m", 900, "1h", 3600, "1d", 86400);
+
+    @Transactional(readOnly = true)
+    public List<CandleResponse> history(UUID stockId, String interval, Instant from, Instant to) {
+        Integer seconds = INTERVALS.get(interval);
+        if (seconds == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use 1m, 5m, 15m, 1h or 1d");
         }
+        if (!from.isBefore(to) || Duration.between(from, to).compareTo(Duration.ofSeconds(1000L * seconds)) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request a positive range of at most 1000 intervals");
+        }
+        requireStock(stockId);
+        return aggregate(stockId, from, to, seconds);
     }
 
     @Transactional(readOnly = true)
@@ -56,24 +68,20 @@ public class TradeService {
         Instant now = Instant.now();
         long currentBucket = bucketStart(now, interval);
         Instant from = Instant.ofEpochSecond(currentBucket - (limit - 1L) * interval);
-        Map<Long, Candle> candles = new LinkedHashMap<>();
-        try (var executions = tradeRepo.streamForCandles(stockId, from, now)) {
-            executions.forEachOrdered(trade -> {
-                long start = bucketStart(trade.getTradeTime(), interval);
-                candles.compute(start, (key, candle) -> candle == null ? firstCandle(start, trade) : candle.add(trade));
-            });
-        }
-        return List.copyOf(candles.values());
+        return aggregate(stockId, from, now, intervalMinutes * 60).stream()
+                .map(c -> new Candle(c.timestamp(), c.open(), c.high(), c.low(), c.close(), c.volume()))
+                .toList();
     }
 
     private static long bucketStart(Instant time, long interval) {
         return Math.floorDiv(time.getEpochSecond(), interval) * interval;
     }
 
-    private static Candle firstCandle(long start, Trade trade) {
-        BigDecimal price = trade.getPrice();
-        return new Candle(Instant.ofEpochSecond(start), price, price, price, price,
-                BigDecimal.valueOf(trade.getQuantity()));
+    private List<CandleResponse> aggregate(UUID stockId, Instant from, Instant to, int seconds) {
+        return tradeRepo.aggregateCandles(stockId, from, to, seconds).stream()
+                .map(row -> new CandleResponse(Instant.ofEpochSecond(row.getBucket()), row.getOpen(),
+                        row.getHigh(), row.getLow(), row.getClose(), row.getVolume()))
+                .toList();
     }
 
     private void requireStock(UUID stockId) {
