@@ -28,14 +28,11 @@ export default function TradingTerminal() {
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoadingStocks(true);
-    setStockError("");
-    setInstruments([]);
-    setSelectedStockId(null);
+    let timer;
 
     async function loadStocks() {
       try {
-        const stocks = await request("/api/stocks", {
+        const stocks = await request("/api/stocks/quotes", {
           signal: controller.signal,
           headers: {
             Authorization: `Bearer ${authToken}`,
@@ -45,19 +42,26 @@ export default function TradingTerminal() {
         if (!Array.isArray(stocks)) throw new Error("Unexpected stock list response.");
         if (controller.signal.aborted) return;
         setInstruments(stocks);
-        setSelectedStockId(stocks[0]?.id ?? null);
+        setStockError("");
+        setSelectedStockId(id => stocks.some(stock => stock.id === id) ? id : stocks[0]?.id ?? null);
       } catch (error) {
         if (!controller.signal.aborted) {
           setStockError(error.details?.errorMessage || error.message);
         }
       } finally {
-        if (!controller.signal.aborted) setLoadingStocks(false);
+        if (!controller.signal.aborted) {
+          setLoadingStocks(false);
+          timer = setTimeout(loadStocks, 5000);
+        }
       }
     }
 
     loadStocks();
-    return () => controller.abort();
-  }, [authToken]);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [authToken, walletRefresh]);
 
   const handleSelectInstrument = (stockId) => {
     setSelectedStockId(stockId);

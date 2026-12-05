@@ -59,30 +59,7 @@ export function AuthProvider({ children }) {
   const [demoBalance, setDemoBalance] = useState(100000.0);
 
   // Simulated orders placed by the user during the session
-  const [simulatedOrders, setSimulatedOrders] = useState([
-    {
-      id: "ord-1001",
-      symbol: "GRNF",
-      side: "BUY",
-      type: "Limit",
-      quantity: 25,
-      price: 121.50,
-      total: 3037.50,
-      status: "Filled",
-      time: "10:14:22"
-    },
-    {
-      id: "ord-1002",
-      symbol: "AURV",
-      side: "BUY",
-      type: "Market",
-      quantity: 10,
-      price: 181.90,
-      total: 1819.00,
-      status: "Filled",
-      time: "11:02:45"
-    }
-  ]);
+  const [simulatedOrders, setSimulatedOrders] = useState([]);
 
   const isAuthenticated = Boolean(authToken || currentUser);
 

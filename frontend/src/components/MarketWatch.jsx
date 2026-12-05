@@ -48,7 +48,7 @@ export default function MarketWatch({
       {/* Table Column Labels */}
       <div className="grid grid-cols-12 px-3 py-1.5 bg-apex-card/60 text-[10px] font-semibold uppercase tracking-wider text-slate-400 border-b border-apex-border shrink-0">
         <div className="col-span-8">Instrument</div>
-        <div className="col-span-4 text-right">Price</div>
+        <div className="col-span-4 text-right">LTP</div>
       </div>
 
       {/* Instruments List */}
@@ -85,7 +85,7 @@ export default function MarketWatch({
 
                 {/* Price */}
                 <div className="col-span-4 text-right font-mono tabular-numbers font-medium text-slate-200">
-                  {inst.currentPrice == null ? "—" : `₹${inst.currentPrice.toFixed(2)}`}
+                  {inst.currentPrice == null ? "—" : `₹${inst.currentPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`}
                 </div>
               </button>
             );

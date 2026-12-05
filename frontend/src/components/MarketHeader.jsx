@@ -25,7 +25,8 @@ export default function MarketHeader({ instrument }) {
 
       <div className="flex flex-wrap items-center gap-5 sm:gap-7">
         <div className="text-2xl font-bold font-mono tabular-numbers text-white">
-          {instrument.currentPrice == null ? "—" : `₹${instrument.currentPrice.toFixed(2)}`}
+          <span className="text-xs text-slate-400">LTP </span>
+          {instrument.currentPrice == null ? "—" : `₹${instrument.currentPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`}
         </div>
         <div className="text-left font-mono">
           <div className="text-[10px] uppercase tracking-wider text-slate-500">Total Shares</div>

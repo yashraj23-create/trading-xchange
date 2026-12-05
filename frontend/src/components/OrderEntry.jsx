@@ -29,7 +29,7 @@ export default function OrderEntry({
     } else if (instrument) {
       setLimitPrice(instrument.currentPrice == null ? "" : String(instrument.currentPrice));
     }
-  }, [selectedLimitPrice, instrument]);
+  }, [selectedLimitPrice, instrument?.id]);
 
   // Effective execution price for estimation
   const effectivePrice =
@@ -210,7 +210,7 @@ export default function OrderEntry({
                 onClick={() => setLimitPrice(String(instrument.currentPrice))}
                 className="text-[10px] text-blue-400 hover:text-blue-300 font-mono"
               >
-                Last: ₹{instrument.currentPrice.toFixed(2)}
+                Last: ₹{instrument.currentPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
               </button>}
             </div>
             <div className="relative">
