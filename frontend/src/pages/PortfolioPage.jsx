@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import React, { useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import {
   Briefcase,
@@ -16,7 +16,7 @@ import {
 import Navbar from "../components/Navbar";
 import OrdersModal from "../components/OrdersModal";
 import { useAuth } from "../context/AuthContext";
-import { request } from "../services/apiClient";
+import useLivePortfolio from "../hooks/useLivePortfolio";
 
 const ALLOCATION_COLORS = [
   "#3b82f6",
@@ -41,48 +41,8 @@ function formatCurrency(value) {
 
 export default function PortfolioPage() {
   const { authToken } = useAuth();
-  const [dashboard, setDashboard] = useState(null);
-  const [loadingBalance, setLoadingBalance] = useState(true);
-  const [error, setError] = useState("");
+  const { dashboard, loading: loadingBalance, error, refresh: fetchPortfolio } = useLivePortfolio(authToken);
   const [isOrdersModalOpen, setIsOrdersModalOpen] = useState(false);
-  const latestRequest = useRef(0);
-
-  const fetchPortfolio = useCallback(async () => {
-    const requestId = ++latestRequest.current;
-    const token = authToken || window.localStorage.getItem("token");
-    if (!token) {
-      setDashboard(null);
-      setError("Sign in to view your portfolio.");
-      setLoadingBalance(false);
-      return;
-    }
-
-    setLoadingBalance(true);
-    setError("");
-    try {
-      const data = await request("/portfolio", {
-        cache: "no-store",
-        headers: {
-          Authorization: 'Bearer ' + token,
-          "ngrok-skip-browser-warning": "true"
-        }
-      });
-      if (!Array.isArray(data?.holdings) || !Array.isArray(data?.recentTrades)) {
-        throw new Error("The server did not return portfolio data.");
-      }
-      if (requestId === latestRequest.current) setDashboard(data);
-    } catch (err) {
-      if (requestId === latestRequest.current) setError(err.message || "Unable to load portfolio.");
-    } finally {
-      if (requestId === latestRequest.current) setLoadingBalance(false);
-    }
-  }, [authToken]);
-
-  useEffect(() => {
-    setDashboard(null);
-    fetchPortfolio();
-    return () => { latestRequest.current += 1; };
-  }, [fetchPortfolio]);
 
   const holdings = dashboard?.holdings ?? [];
   const recentTrades = dashboard?.recentTrades ?? [];
@@ -209,7 +169,7 @@ export default function PortfolioPage() {
           {/* Total P&L */}
           <div className="bg-apex-card border border-apex-border rounded-xl p-4">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
-              <span>Total P&L</span>
+              <span>Unrealized P&L</span>
               {summary.totalPnl >= 0 ? (
                 <TrendingUp className="w-4 h-4 text-emerald-400" />
               ) : (

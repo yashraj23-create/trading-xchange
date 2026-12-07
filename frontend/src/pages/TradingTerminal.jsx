@@ -10,9 +10,11 @@ import OrdersModal from "../components/OrdersModal";
 
 import { useAuth } from "../context/AuthContext";
 import { request } from "../services/apiClient";
+import useLivePortfolio from "../hooks/useLivePortfolio";
 
 export default function TradingTerminal() {
   const { authToken } = useAuth();
+  const { dashboard, error: portfolioError, refresh: refreshPortfolio } = useLivePortfolio(authToken);
   const [walletBalance, setWalletBalance] = useState(null);
   const [walletRefresh, setWalletRefresh] = useState(0);
   const [instruments, setInstruments] = useState([]);
@@ -25,6 +27,14 @@ export default function TradingTerminal() {
 
   const activeInstrument =
     instruments.find((instrument) => instrument.id === selectedStockId);
+
+  const holding = dashboard?.holdings.find((item) => item.symbol === activeInstrument?.symbol && item.quantity > 0);
+  const pnl = holding?.pnl;
+
+  const handleOrderSuccess = () => {
+    setWalletRefresh((count) => count + 1);
+    refreshPortfolio();
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -160,14 +170,36 @@ export default function TradingTerminal() {
         </main>
 
         {/* Right Panel: Order Entry Form */}
-        <aside className="w-80 lg:w-88 shrink-0 h-full border-l border-apex-border bg-apex-panel hidden sm:block">
+        <aside className="w-80 lg:w-88 shrink-0 h-full border-l border-apex-border bg-apex-panel hidden sm:flex sm:flex-col">
           {activeInstrument ? (
-            <OrderEntry
-              key={activeInstrument.id}
-              instrument={activeInstrument}
-              walletBalance={walletBalance}
-              onOrderSuccess={() => setWalletRefresh((count) => count + 1)}
-            />
+            <>
+              {(dashboard || portfolioError) && (
+                <div className="shrink-0 border-b border-apex-border px-3.5 py-3 text-xs">
+                  {holding && !portfolioError && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-300">Unrealized P&amp;L · {holding.quantity} shares</span>
+                      <span className={pnl == null || pnl === 0 ? "text-slate-300" : pnl > 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {pnl == null ? "—" : Number(pnl).toLocaleString("en-IN", {
+                          style: "currency", currency: "INR", signDisplay: "exceptZero"
+                        })}
+                      </span>
+                    </div>
+                  )}
+                  {dashboard && !holding && !portfolioError && (
+                    <p className="text-slate-400">No open position in {activeInstrument.symbol}.</p>
+                  )}
+                  {portfolioError && <p className="mt-1 text-amber-300">Live P&amp;L refresh unavailable.</p>}
+                </div>
+              )}
+              <div className="min-h-0 flex-1">
+                <OrderEntry
+                  key={activeInstrument.id}
+                  instrument={activeInstrument}
+                  walletBalance={walletBalance}
+                  onOrderSuccess={handleOrderSuccess}
+                />
+              </div>
+            </>
           ) : (
             <div className="p-4 text-center text-xs text-slate-500">Select a stock to enter an order.</div>
           )}
