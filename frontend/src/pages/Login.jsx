@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { Eye, EyeOff, Lock, Mail, ShieldAlert, ArrowRight, TrendingUp, Sparkles } from "lucide-react";
+import { Eye, EyeOff, Lock, Mail, ArrowRight, TrendingUp } from "lucide-react";
 
 export default function Login() {
   const { login, isAuthenticated } = useAuth();
@@ -48,25 +48,12 @@ export default function Login() {
 
     setLoading(true);
     try {
-      const res = await login(email, password);
-      if (res.success) {
-        const from = location.state?.from?.pathname || "/trading";
-        navigate(from, { replace: true });
-      } else {
-        setAuthError(res.error || "Authentication failed");
-      }
-    } catch {
-      setAuthError("An unexpected error occurred during demo login");
+      await login(email, password, rememberMe);
+    } catch (error) {
+      setAuthError(error.message || "Unable to sign in.");
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleUseDemoAccount = () => {
-    setEmail("demo@apexexchange.io");
-    setPassword("Password123");
-    setErrors({});
-    setAuthError("");
   };
 
   return (
@@ -91,30 +78,10 @@ export default function Login() {
           </p>
         </div>
 
-        {/* DEMO AUTHENTICATION Banner */}
-        <div className="mb-5 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-300">
-          <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-          <div className="leading-relaxed">
-            <span className="font-semibold uppercase tracking-wider block text-amber-200">
-              DEMO AUTHENTICATION
-            </span>
-            Frontend-only simulation. Real credentials or passwords are never stored or transmitted.
-          </div>
-        </div>
-
         {/* Auth Card */}
         <div className="bg-apex-card border border-apex-border rounded-xl p-7 shadow-2xl backdrop-blur-sm">
           <div className="flex items-center justify-between mb-6 pb-3 border-b border-apex-border">
             <h1 className="text-lg font-semibold text-white">Sign In to Terminal</h1>
-            <button
-              type="button"
-              onClick={handleUseDemoAccount}
-              className="text-xs inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30 hover:bg-blue-500/25 transition-colors font-medium"
-              title="Auto-fill pre-configured demo account"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Fill Demo User
-            </button>
           </div>
 
           {authError && (
@@ -175,7 +142,7 @@ export default function Login() {
                     setPassword(e.target.value);
                     if (errors.password) setErrors((prev) => ({ ...prev, password: null }));
                   }}
-                  placeholder="Enter demo password"
+                  placeholder="Enter your password"
                   className={`w-full pl-9 pr-10 py-2 bg-apex-bg text-sm rounded border ${
                     errors.password ? "border-red-500 focus:border-red-500" : "border-apex-border focus:border-blue-500"
                   } text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500 transition-colors`}
@@ -220,7 +187,7 @@ export default function Login() {
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                   </svg>
-                  Authenticating Demo User...
+                  Signing in…
                 </span>
               ) : (
                 <>
@@ -233,17 +200,12 @@ export default function Login() {
 
           {/* Footer Navigation */}
           <div className="mt-6 pt-4 border-t border-apex-border text-center text-xs text-slate-400">
-            Don't have a demo account?{" "}
+            Don't have an account?{" "}
             <Link to="/signup" className="text-blue-400 hover:text-blue-300 font-medium">
               Create an account
             </Link>
           </div>
         </div>
-
-        {/* Prototype session notice */}
-        <p className="mt-4 text-center text-[11px] text-slate-500">
-          Refreshing the page may reset in-memory prototype session state.
-        </p>
       </div>
     </div>
   );

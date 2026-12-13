@@ -7,7 +7,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-public record PortfolioDashboardResponse(BigDecimal availableBalance, BigDecimal portfolioValue,
+public record PortfolioDashboardResponse(BigDecimal availableBalance, BigDecimal reservedCash, BigDecimal portfolioValue,
                                          BigDecimal investedAmount, BigDecimal holdingsValue,
                                          BigDecimal totalPnl, BigDecimal totalPnlPercent, BigDecimal todaysPnl,
                                          List<Holding> holdings, List<Execution> recentTrades) {

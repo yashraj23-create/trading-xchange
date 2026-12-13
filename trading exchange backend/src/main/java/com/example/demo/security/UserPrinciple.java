@@ -19,7 +19,10 @@ public class UserPrinciple implements UserDetails {
     }
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        return List.of(new SimpleGrantedAuthority("ROLE_USER"));
+        var standard = new SimpleGrantedAuthority("ROLE_USER");
+        return user.getRole() != null && "ROLE_ADMIN".equals(user.getRole().getName())
+                ? List.of(standard, new SimpleGrantedAuthority("ROLE_ADMIN"))
+                : List.of(standard);
     }
 
     @Override

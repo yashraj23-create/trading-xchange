@@ -105,9 +105,14 @@ export default function OrderEntry({
       });
       if (!savedOrder?.id || !savedOrder?.status) throw new Error("Unexpected order response.");
       pendingOrder.current = null;
+      const closed = savedOrder.status === "CANCELLED";
+      const filled = numQuantity - savedOrder.remainingQty;
+      const outcome = closed && filled > 0
+        ? `${filled} filled, ${savedOrder.remainingQty} cancelled`
+        : savedOrder.status.replaceAll("_", " ");
       setNotification({
-        title: "Order Accepted",
-        message: `${side} ${numQuantity} ${instrument.symbol} · ${savedOrder.status.replaceAll("_", " ")}`
+        title: closed ? "Order closed" : "Order accepted",
+        message: `${side} ${numQuantity} ${instrument.symbol} · ${outcome}`
       });
       onOrderSuccess?.(savedOrder);
       setTimeout(() => setNotification(null), 4500);
@@ -336,7 +341,7 @@ export default function OrderEntry({
             </div>
 
             {orderType === "Market" && (
-              <p className="text-xs text-amber-300">Market orders are accepted and reserved. Automatic execution is pending.</p>
+              <p className="text-xs text-amber-300">Market orders fill at available prices within the protection range. Any unfilled shares are cancelled.</p>
             )}
 
             <div className="space-y-2 text-xs font-mono">

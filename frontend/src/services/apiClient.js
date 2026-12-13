@@ -69,7 +69,7 @@ export async function request(endpoint, options = {}) {
     // Check if HTTP status code is outside 200-299 range
     if (!response.ok) {
       const errorMessage =
-        (responseData && responseData.message) ||
+        (responseData?.errorMessage || responseData?.message) ||
         `HTTP Request failed with status ${response.status}: ${response.statusText}`;
       throw new ApiError(errorMessage, response.status, responseData);
     }

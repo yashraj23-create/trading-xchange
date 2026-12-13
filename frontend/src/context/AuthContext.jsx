@@ -1,184 +1,80 @@
-import React, { createContext, useContext, useState } from "react";
-
-/**
- * Authentication Context for Apex Exchange Frontend Prototype.
- */
+import { createContext, useContext, useEffect, useState } from "react";
+import { request } from "../services/apiClient";
 
 const AuthContext = createContext(null);
-const TOKEN_STORAGE_KEY = "token";
-const USER_STORAGE_KEY = "currentUser";
+const TOKEN_KEY = "token";
 
-function getStoredToken() {
-  return window.localStorage.getItem(TOKEN_STORAGE_KEY);
-}
-
-function getUserFromToken(token) {
-  if (!token) return null;
+function readSession(token) {
   try {
-    const parts = token.split(".");
-    if (parts.length !== 3) return null;
-    const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-    const name = payload?.name || payload?.username || payload?.sub;
-    const email = payload?.email || (typeof payload?.sub === "string" && payload.sub.includes("@") ? payload.sub : undefined);
-    if (!name && !email) return null;
-    return { name: name || email, email };
+    const parts = token?.split(".");
+    if (parts?.length !== 3) return null;
+    const claims = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+    if (!claims.sub || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) return null;
+    return {
+      token,
+      expiresAt: claims.exp * 1000,
+      user: { name: claims.username || claims.sub, email: claims.sub },
+    };
   } catch {
     return null;
   }
 }
 
-function getStoredUser() {
-  try {
-    const raw = window.localStorage.getItem(USER_STORAGE_KEY);
-    if (raw) {
-      return JSON.parse(raw);
-    }
-  } catch {
-    // Ignore malformed stored user
-  }
-  return getUserFromToken(getStoredToken());
+function logoutFromStorage() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem("currentUser");
 }
 
-// Default demo account for immediate tester evaluation
-const DEFAULT_DEMO_USERS = [
-  {
-    id: "usr-demo-1",
-    name: "Alex Vance",
-    email: "demo@apexexchange.io",
-    // Kept strictly in memory during this React lifecycle for prototype login validation
-    prototypePassword: "Password123"
-  }
-];
-
 export function AuthProvider({ children }) {
-  const demoUsers = DEFAULT_DEMO_USERS;
-  const [authToken, setAuthToken] = useState(getStoredToken);
-  const [currentUser, setCurrentUser] = useState(getStoredUser);
+  const [session, setSession] = useState(() =>
+    readSession(sessionStorage.getItem(TOKEN_KEY)) || readSession(localStorage.getItem(TOKEN_KEY)));
 
-  // Simulated cash buying power for demo trading
-  const [demoBalance, setDemoBalance] = useState(100000.0);
+  useEffect(() => {
+    if (!session) return;
+    const timer = setTimeout(() => {
+      if (sessionStorage.getItem(TOKEN_KEY) === session.token) sessionStorage.removeItem(TOKEN_KEY);
+      if (localStorage.getItem(TOKEN_KEY) === session.token) localStorage.removeItem(TOKEN_KEY);
+      setSession(current => current === session ? null : current);
+    }, Math.max(0, session.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [session]);
 
-  // Simulated orders placed by the user during the session
-  const [simulatedOrders, setSimulatedOrders] = useState([]);
+  function authenticate(token, remember = false) {
+    const next = readSession(token);
+    if (!next) throw new Error("The server did not return a valid session.");
+    logoutFromStorage();
+    (remember ? localStorage : sessionStorage).setItem(TOKEN_KEY, token);
+    setSession(next);
+  }
 
-  const isAuthenticated = Boolean(authToken || currentUser);
+  async function login(email, password, remember) {
+    const response = await request("/user/login", {
+      method: "POST",
+      headers: { "ngrok-skip-browser-warning": "true" },
+      body: { email: email.trim(), password },
+    });
+    authenticate(typeof response === "string" ? response.trim() : response?.token, remember);
+  }
 
-  /**
-   * Prototype login function
-   */
-  const login = async (email, password) => {
-    // Artificial mini-delay to simulate interactive request state
-    await new Promise((resolve) => setTimeout(resolve, 400));
+  function logout() {
+    logoutFromStorage();
+    setSession(null);
+  }
 
-    const normalizedEmail = email.trim().toLowerCase();
-    const found = demoUsers.find(
-      (u) => u.email.toLowerCase() === normalizedEmail && u.prototypePassword === password
-    );
-
-    if (found) {
-      const userObj = {
-        id: found.id,
-        name: found.name,
-        email: found.email
-      };
-      window.localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(userObj));
-      setCurrentUser(userObj);
-      return { success: true };
-    }
-
-    // Check if user exists but password mismatch
-    const userExists = demoUsers.some((u) => u.email.toLowerCase() === normalizedEmail);
-    if (userExists) {
-      return {
-        success: false,
-        error: "Invalid demo credentials. For the pre-seeded account, use 'Password123'."
-      };
-    }
-
-    return {
-      success: false,
-      error: "No demo account found with this email. Please Sign Up or click 'Use Demo Account'."
-    };
-  };
-
-  const authenticate = (token, user) => {
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    const resolvedUser = user || getUserFromToken(token);
-    if (resolvedUser) {
-      window.localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(resolvedUser));
-    }
-    setAuthToken(token);
-    setCurrentUser(resolvedUser);
-  };
-
-  /**
-   * Clear the current authentication state.
-   */
-  const logout = () => {
-    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-    window.localStorage.removeItem(USER_STORAGE_KEY);
-    setAuthToken(null);
-    setCurrentUser(null);
-  };
-
-  /**
-   * Prototype password reset simulation
-   */
-  const resetPassword = async (email) => {
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    return {
-      success: true,
-      message: `Simulated password reset email dispatched for ${email}. (Note: Prototype simulation only)`
-    };
-  };
-
-  /**
-   * Add a simulated order to state
-   */
-  const placeSimulatedOrder = (order) => {
-    const newOrder = {
-      id: `ord-${Date.now().toString().slice(-4)}`,
-      status: order.type === "Market" ? "Filled" : "Open",
-      time: new Date().toLocaleTimeString(),
-      ...order
-    };
-
-    setSimulatedOrders((prev) => [newOrder, ...prev]);
-
-    // Update demo balance if filled
-    if (newOrder.status === "Filled") {
-      if (newOrder.side === "BUY") {
-        setDemoBalance((prev) => Math.max(0, +(prev - newOrder.total).toFixed(2)));
-      } else {
-        setDemoBalance((prev) => +(prev + newOrder.total).toFixed(2));
-      }
-    }
-
-    return newOrder;
-  };
-
-  const cancelSimulatedOrder = (orderId) => {
-    setSimulatedOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, status: "Cancelled" } : o))
-    );
-  };
+  // The password-reset page currently offers a simulation.
+  async function resetPassword(email) {
+    await new Promise(resolve => setTimeout(resolve, 400));
+    return { success: true, message: `Simulated password reset email for ${email}.` };
+  }
 
   return (
-    <AuthContext.Provider
-      value={{
-        isAuthenticated,
-        currentUser,
-        authToken,
-        demoBalance,
-        simulatedOrders,
-        login,
-        authenticate,
-        logout,
-        resetPassword,
-        placeSimulatedOrder,
-        cancelSimulatedOrder
-      }}
-    >
+    <AuthContext.Provider value={{
+      isAuthenticated: Boolean(session),
+      authToken: session?.token ?? null,
+      currentUser: session?.user ?? null,
+      login, authenticate, logout, resetPassword,
+    }}>
       {children}
     </AuthContext.Provider>
   );
@@ -186,8 +82,6 @@ export function AuthProvider({ children }) {
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider");
-  }
+  if (!context) throw new Error("useAuth must be used within an AuthProvider");
   return context;
 }

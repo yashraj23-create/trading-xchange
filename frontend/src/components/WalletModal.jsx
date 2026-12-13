@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { X, ArrowDownToLine, ArrowUpFromLine, AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 import { request } from "../services/apiClient";
 import { useAuth } from "../context/AuthContext";
@@ -69,6 +69,9 @@ export function extractBalanceFromResponse(data) {
 function extractErrorMessage(err, fallback) {
   const details = err?.details;
   if (details && typeof details === "object") {
+    if (typeof details.errorMessage === "string" && details.errorMessage.trim()) {
+      return details.errorMessage;
+    }
     if (typeof details.message === "string" && details.message.trim()) {
       return details.message;
     }
@@ -85,75 +88,110 @@ function extractErrorMessage(err, fallback) {
   return fallback;
 }
 
+function fundingAmount(value) {
+  const input = value.trim();
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(input)) return null;
+  const [whole, fraction = ""] = input.split(".");
+  const rupees = whole.replace(/^0+/, "") || "0";
+  const cents = fraction.padEnd(2, "0");
+  return rupees === "0" && cents === "00" ? null : `${rupees}.${cents}`;
+}
+
+function readPendingDeposit(key) {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(key));
+    return pending?.key && fundingAmount(pending.amount) ? pending : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function WalletModal({ isOpen, mode = "deposit", currentBalance, onClose, onSuccess }) {
-  const { authToken } = useAuth();
+  const { authToken, currentUser } = useAuth();
   const [amount, setAmount] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [pendingDeposit, setPendingDeposit] = useState(null);
+  const inFlight = useRef(false);
 
   const config = MODE_CONFIG[mode] || MODE_CONFIG.deposit;
   const Icon = config.icon;
+  const isDeposit = config === MODE_CONFIG.deposit;
+  const storageKey = currentUser?.email ? `apex:pending-deposit:${currentUser.email}` : null;
 
   useEffect(() => {
     if (!isOpen) return;
-    setAmount("");
+    const pending = isDeposit && storageKey ? readPendingDeposit(storageKey) : null;
+    setPendingDeposit(pending);
+    setAmount(pending?.amount ?? "");
     setError("");
     setSuccess("");
-    setLoading(false);
+  }, [isOpen, isDeposit, storageKey]);
 
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && !loading) {
-        onClose();
-      }
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = event => {
+      if (event.key === "Escape" && !loading) onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, mode]);
+  }, [isOpen, loading, onClose]);
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const handleSubmit = async event => {
+    event.preventDefault();
+    if (inFlight.current) return;
     setError("");
     setSuccess("");
 
-    const parsedAmount = Number(amount);
-    if (!amount.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      setError("Please enter an amount greater than 0.");
+    const requestedAmount = isDeposit ? (pendingDeposit?.amount ?? fundingAmount(amount)) : Number(amount);
+    if (isDeposit ? !requestedAmount : !Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+      setError(isDeposit ? "Enter a positive INR amount with at most two decimal places."
+        : "Please enter an amount greater than 0.");
+      return;
+    }
+    if (!authToken || (isDeposit && !storageKey)) {
+      setError("Sign in to manage your wallet.");
       return;
     }
 
+    inFlight.current = true;
     setLoading(true);
     try {
-      const token = authToken || window.localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const headers = { Authorization: `Bearer ${authToken}`, "ngrok-skip-browser-warning": "true" };
+      if (isDeposit) {
+        const pending = pendingDeposit ?? { amount: requestedAmount, key: crypto.randomUUID() };
+        sessionStorage.setItem(storageKey, JSON.stringify(pending));
+        setPendingDeposit(pending);
+        headers["Idempotency-Key"] = pending.key;
+      }
 
-      const responseData = await request(config.endpoint, {
+      const response = await request(config.endpoint, {
         method: "POST",
         headers,
-        body: { amount: parsedAmount }
+        body: { amount: requestedAmount }
       });
 
-      const updatedBalance = extractBalanceFromResponse(responseData);
-      const serverMessage =
-        responseData && typeof responseData === "object" && typeof responseData.message === "string"
-          ? responseData.message
-          : config.successMessage;
-
-      setSuccess(serverMessage);
-      setAmount("");
-
-      if (onSuccess) {
-        onSuccess({
-          mode,
-          amount: parsedAmount,
-          updatedBalance
-        });
+      const updatedBalance = extractBalanceFromResponse(response);
+      if (isDeposit && updatedBalance === null) throw new Error("The server did not confirm the deposit.");
+      if (isDeposit) {
+        sessionStorage.removeItem(storageKey);
+        setPendingDeposit(null);
       }
+      setSuccess(config.successMessage);
+      setAmount("");
+      // Deposit retries can return a historical balance. Reload the current balance from the server.
+      onSuccess?.({ mode, amount: requestedAmount, updatedBalance: isDeposit ? null : updatedBalance });
     } catch (err) {
+      if (isDeposit && [400, 409, 422].includes(err?.status)) {
+        sessionStorage.removeItem(storageKey);
+        setPendingDeposit(null);
+      }
       setError(extractErrorMessage(err, `Failed to ${mode}. Please try again.`));
     } finally {
+      inFlight.current = false;
       setLoading(false);
     }
   };
@@ -217,7 +255,7 @@ export default function WalletModal({ isOpen, mode = "deposit", currentBalance, 
               <input
                 id="wallet-amount-input"
                 type="number"
-                step="any"
+                step={isDeposit ? "0.01" : "any"}
                 min="0"
                 placeholder="0.00"
                 value={amount}
@@ -226,12 +264,18 @@ export default function WalletModal({ isOpen, mode = "deposit", currentBalance, 
                   if (error) setError("");
                   if (success) setSuccess("");
                 }}
-                disabled={loading}
+                disabled={loading || Boolean(pendingDeposit)}
                 autoFocus
                 className="w-full pl-7 pr-3 py-2.5 rounded-lg bg-apex-bg border border-apex-border text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors disabled:opacity-60"
               />
             </div>
           </div>
+
+          {pendingDeposit && !loading && (
+            <p role="status" className="text-xs text-amber-300">
+              This deposit is awaiting confirmation. Retry to check its result without depositing twice.
+            </p>
+          )}
 
           {error && (
             <div className="flex items-start gap-2 px-3 py-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
@@ -262,7 +306,7 @@ export default function WalletModal({ isOpen, mode = "deposit", currentBalance, 
               className={`px-4 py-2 rounded-lg text-xs font-semibold text-white shadow-md transition-colors flex items-center gap-1.5 disabled:opacity-60 ${config.accentClasses}`}
             >
               {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{loading ? config.loadingLabel : config.buttonLabel}</span>
+              <span>{loading ? config.loadingLabel : pendingDeposit ? "Retry deposit" : config.buttonLabel}</span>
             </button>
           </div>
         </form>

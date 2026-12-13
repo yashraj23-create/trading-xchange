@@ -17,6 +17,7 @@ import com.example.demo.entity.Trade;
 import com.example.demo.entity.User;
 import com.example.demo.entity.Wallet;
 import com.example.demo.service.OrderService;
+import com.example.demo.service.PositionLedger;
 import com.example.demo.service.WalletService;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
@@ -48,9 +49,9 @@ class OrderServiceTest {
         PortfolioRepo portfolios = mock(PortfolioRepo.class);
         TradeRepo trades = mock(TradeRepo.class);
         OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-                Mappers.getMapper(OrderMapper.class));
+                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class));
         User buyer = User.builder().id(UUID.randomUUID()).build();
-        Stock stock = Stock.builder().id(UUID.randomUUID()).build();
+        Stock stock = Stock.builder().id(UUID.randomUUID()).status("ACTIVE").build();
         BigDecimal available = new BigDecimal("499.99");
         Wallet wallet = Wallet.builder().balance(available).build();
         when(stocks.findForUpdate(stock.getId())).thenReturn(Optional.of(stock));
@@ -65,7 +66,7 @@ class OrderServiceTest {
 
         var request = new CreateOrderRequest(stock.getId(), OrderSide.BUY,
                 OrderType.LIMIT, new BigDecimal("100"), 5L);
-        var error = assertThrows(ResponseStatusException.class, () -> service.placeLimitOrder(request, buyer));
+        var error = assertThrows(ResponseStatusException.class, () -> service.placeLimitOrder(request, null, buyer));
 
         assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
         assertEquals("Insufficient available cash", error.getReason());
@@ -82,13 +83,13 @@ class OrderServiceTest {
         PortfolioRepo portfolios = mock(PortfolioRepo.class);
         TradeRepo trades = mock(TradeRepo.class);
         OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-                Mappers.getMapper(OrderMapper.class));
+                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class));
         WalletService walletService = new WalletService();
         org.springframework.test.util.ReflectionTestUtils.setField(walletService, "walletRepo", wallets);
 
         User buyer = User.builder().id(UUID.randomUUID()).build();
         User seller = User.builder().id(UUID.randomUUID()).build();
-        Stock stock = Stock.builder().id(UUID.randomUUID()).build();
+        Stock stock = Stock.builder().id(UUID.randomUUID()).status("ACTIVE").build();
         Wallet buyerWallet = Wallet.builder().balance(new BigDecimal("1000")).build();
         Wallet sellerWallet = Wallet.builder().balance(BigDecimal.ZERO).build();
         Portfolio sellerHolding = Portfolio.builder().quantity(2L).build();
@@ -112,10 +113,10 @@ class OrderServiceTest {
         });
 
         var placed = service.placeLimitOrder(new CreateOrderRequest(stock.getId(), OrderSide.BUY,
-                OrderType.LIMIT, new BigDecimal("100"), 5L), buyer);
+                OrderType.LIMIT, new BigDecimal("100"), 5L), null, buyer).order();
         assertEquals(OrderStatus.PARTIALLY_FILLED, placed.getStatus());
         assertEquals(3L, placed.getRemainingQty());
-        assertEquals(new BigDecimal("520"), buyerWallet.getBalance());
+        assertEquals(0, new BigDecimal("520").compareTo(buyerWallet.getBalance()));
         assertEquals(new BigDecimal("180"), sellerWallet.getBalance());
         assertEquals(0L, sellerHolding.getQuantity());
         assertEquals(OrderStatus.FILLED, resting.getStatus());
@@ -130,8 +131,8 @@ class OrderServiceTest {
         assertEquals(2L, buyerHolding.getValue().getQuantity());
 
         assertEquals(OrderStatus.CANCELLED, service.cancelOrder(placed.getId(), buyer).getStatus());
-        assertEquals(new BigDecimal("820"), buyerWallet.getBalance());
+        assertEquals(0, new BigDecimal("820").compareTo(buyerWallet.getBalance()));
         service.cancelOrder(placed.getId(), buyer);
-        assertEquals(new BigDecimal("820"), buyerWallet.getBalance());
+        assertEquals(0, new BigDecimal("820").compareTo(buyerWallet.getBalance()));
     }
 }

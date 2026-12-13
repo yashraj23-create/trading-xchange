@@ -42,12 +42,14 @@ function formatCurrency(value) {
 export default function PortfolioPage() {
   const { authToken } = useAuth();
   const { dashboard, loading: loadingBalance, error, refresh: fetchPortfolio } = useLivePortfolio(authToken);
+  const [walletRefresh, setWalletRefresh] = useState(0);
   const [isOrdersModalOpen, setIsOrdersModalOpen] = useState(false);
 
   const holdings = dashboard?.holdings ?? [];
   const recentTrades = dashboard?.recentTrades ?? [];
   const availableBalance = dashboard?.availableBalance;
   const summary = dashboard ?? {};
+  const totalCash = dashboard ? Number(availableBalance) + Number(dashboard.reservedCash ?? 0) : 0;
   // Asset allocation slices (holdings + cash)
   const allocationSlices = useMemo(() => {
     if (holdings.some((holding) => holding.currentValue == null)) return [];
@@ -58,11 +60,11 @@ export default function PortfolioPage() {
       color: ALLOCATION_COLORS[idx % ALLOCATION_COLORS.length]
     }));
 
-    if (availableBalance > 0) {
+    if (totalCash > 0) {
       items.push({
         label: "CASH",
-        name: "Available Balance",
-        value: availableBalance,
+        name: "Total cash",
+        value: totalCash,
         color: "#64748b"
       });
     }
@@ -72,7 +74,7 @@ export default function PortfolioPage() {
       ...item,
       percent: total > 0 ? (item.value / total) * 100 : 0
     }));
-  }, [holdings, availableBalance]);
+  }, [holdings, totalCash]);
 
   const donutRadius = 56;
   const donutCircumference = 2 * Math.PI * donutRadius;
@@ -82,6 +84,7 @@ export default function PortfolioPage() {
       <Navbar
         onOpenOrders={() => setIsOrdersModalOpen(true)}
         activeNavTab="portfolio"
+        walletRefresh={walletRefresh}
         onWalletBalanceChange={fetchPortfolio}
       />
 
@@ -134,7 +137,7 @@ export default function PortfolioPage() {
               {formatCurrency(summary.portfolioValue)}
             </div>
             <div className="mt-1 text-[11px] text-slate-400">
-              Holdings + Cash Balance
+              Holdings + available and reserved cash
             </div>
           </div>
 
@@ -162,7 +165,7 @@ export default function PortfolioPage() {
               {loadingBalance ? "..." : formatCurrency(availableBalance)}
             </div>
             <div className="mt-1 text-[11px] text-slate-400">
-              Live wallet balance
+              Reserved for orders {formatCurrency(summary.reservedCash)}
             </div>
           </div>
 
@@ -470,6 +473,10 @@ export default function PortfolioPage() {
 
       <OrdersModal
         isOpen={isOrdersModalOpen}
+        onCancel={() => {
+          setWalletRefresh(count => count + 1);
+          fetchPortfolio();
+        }}
         onClose={() => setIsOrdersModalOpen(false)}
       />
     </div>

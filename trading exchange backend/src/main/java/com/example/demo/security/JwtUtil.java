@@ -9,15 +9,26 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Value;
 
 import javax.crypto.SecretKey;
 @Component
 public class JwtUtil {
-    private static final String SECRET_KEY = "rep1ace_this_with_256bit_secret_key_rep1ace_this_with";
+
     private static final long EXPIRATION_TIME = 1000 * 60 * 60 * 24 * 3;
 
-    private SecretKey getSigningKey() {
-        return Keys.hmacShaKeyFor(SECRET_KEY.getBytes(StandardCharsets.UTF_8));
+    private final SecretKey signingKey;
+    private final boolean privateSigningKeyConfigured;
+
+    public JwtUtil(@Value("${exchange.jwt.signing-key:${EXCHANGE_JWT_SIGNING_KEY:}}") String configuredKey) {
+        privateSigningKeyConfigured = !configuredKey.isBlank();
+        signingKey = privateSigningKeyConfigured
+                ? Keys.hmacShaKeyFor(configuredKey.getBytes(StandardCharsets.UTF_8))
+                : Jwts.SIG.HS256.key().build();
+    }
+
+    public boolean hasPrivateSigningKey() {
+        return privateSigningKeyConfigured;
     }
 
     // Generate token
@@ -25,11 +36,12 @@ public class JwtUtil {
         return Jwts.builder()
                 .setSubject(principle.getUsername())
                 .claim("userId", principle.GetUser().getId())
+                .claim("username", principle.GetUser().getUsername())
                 .setIssuedAt(new Date())
                 .setExpiration(
                         new Date(System.currentTimeMillis() + EXPIRATION_TIME)
                 )
-                .signWith(getSigningKey(), Jwts.SIG.HS256)
+                .signWith(signingKey, Jwts.SIG.HS256)
                 .compact();
     }
 
@@ -54,7 +66,7 @@ public class JwtUtil {
 
     private Claims parseClaims(String token) {
         return Jwts.parser()
-                .verifyWith(getSigningKey())
+                .verifyWith(signingKey)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();

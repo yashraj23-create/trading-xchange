@@ -209,6 +209,7 @@ export default function TradingTerminal() {
       {/* Orders Manager Modal */}
       <OrdersModal
         isOpen={isOrdersModalOpen}
+        onCancel={handleOrderSuccess}
         onClose={() => setIsOrdersModalOpen(false)}
       />
     </div>

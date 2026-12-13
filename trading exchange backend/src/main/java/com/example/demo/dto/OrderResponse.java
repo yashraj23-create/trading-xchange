@@ -23,6 +23,8 @@ public class OrderResponse {
 
     private UUID stockId;
 
+    private String symbol;
+
     private OrderSide side;
 
     private OrderType orderType;

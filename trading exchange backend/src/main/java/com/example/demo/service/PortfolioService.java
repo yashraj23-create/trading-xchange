@@ -23,6 +23,7 @@ import java.util.function.Function;
 @RequiredArgsConstructor
 public class PortfolioService {
     private final WalletService walletService;
+    private final OrderService orderService;
     private final PortfolioRepo portfolioRepo;
     private final TradeRepo tradeRepo;
 
@@ -47,8 +48,9 @@ public class PortfolioService {
                         trade.getStock().getSymbol(), trade.getQuantity(), trade.getPrice(),
                         trade.getPrice().multiply(BigDecimal.valueOf(trade.getQuantity())), trade.getTradeTime()))
                 .toList();
-        BigDecimal portfolioValue = holdingsValue == null ? null : balance.add(holdingsValue);
-        return new PortfolioDashboardResponse(balance, portfolioValue, investedAmount, holdingsValue,
+        BigDecimal reservedCash = orderService.reservedCash(user);
+        BigDecimal portfolioValue = holdingsValue == null ? null : balance.add(reservedCash).add(holdingsValue);
+        return new PortfolioDashboardResponse(balance, reservedCash, portfolioValue, investedAmount, holdingsValue,
                 totalPnl, percentage(totalPnl, investedAmount), sumKnown(holdings, Holding::todayPnl),
                 holdings, recentTrades);
     }

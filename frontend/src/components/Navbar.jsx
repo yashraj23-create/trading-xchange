@@ -14,7 +14,7 @@ import {
 import WalletDropdown from "./WalletDropdown";
 
 export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab = "trading", walletRefresh, onWalletBalanceChange }) {
-  const { currentUser, logout, simulatedOrders } = useAuth();
+  const { currentUser, logout } = useAuth();
   const [walletBalance, setWalletBalance] = useState(null);
   const handleWalletBalanceChange = useCallback((balance) => {
     setWalletBalance(balance);
@@ -40,13 +40,12 @@ export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab =
     navigate("/login");
   };
 
-  const activeOrdersCount = simulatedOrders.filter((o) => o.status === "Open").length;
   const displayName =
     currentUser?.name ||
     currentUser?.username ||
     currentUser?.fullName ||
     currentUser?.email ||
-    "Demo Trader";
+    "Trader";
   const avatarLetter = displayName.charAt(0).toUpperCase();
 
   return (
@@ -98,11 +97,6 @@ export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab =
             className="px-3 py-1.5 rounded text-xs font-medium text-slate-300 hover:text-white hover:bg-apex-hover transition-colors flex items-center gap-1.5"
           >
             <span>Orders</span>
-            {simulatedOrders.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                {simulatedOrders.length}
-              </span>
-            )}
           </button>
 
           <Link
@@ -152,10 +146,6 @@ export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab =
                     {walletBalance == null ? "—" : `₹${walletBalance.toFixed(2)}`}
                   </span>
                 </div>
-                <div className="flex justify-between text-slate-400">
-                  <span>Total Simulated Orders:</span>
-                  <span className="font-mono text-white">{simulatedOrders.length}</span>
-                </div>
               </div>
 
               <div className="px-1 pt-1">
@@ -184,7 +174,7 @@ export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab =
                   className="w-full text-left px-3 py-1.5 rounded hover:bg-red-500/10 text-red-400 hover:text-red-300 flex items-center gap-2 mt-0.5"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  Sign Out of Demo
+                  Sign out
                 </button>
               </div>
             </div>
@@ -195,7 +185,7 @@ export default function Navbar({ onOpenOrders, onSelectMarketTab, activeNavTab =
         <button
           type="button"
           onClick={handleLogout}
-          title="Sign out of demo session"
+          title="Sign out"
           className="p-1.5 rounded text-slate-400 hover:text-red-400 hover:bg-apex-hover transition-colors"
           aria-label="Logout"
         >

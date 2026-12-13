@@ -79,7 +79,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            AuthenticationProvider authenticationProvider) throws Exception {
+            AuthenticationProvider authenticationProvider, JwtUtil jwtUtil) throws Exception {
 
         http
                 .cors(cors -> {})
@@ -96,6 +96,10 @@ public class SecurityConfig {
                 )
 
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/admin/**")
+                        .access((authentication, context) -> new AuthorizationDecision(jwtUtil.hasPrivateSigningKey()
+                                && authentication.get().getAuthorities().stream()
+                                        .anyMatch(grant -> "ROLE_ADMIN".equals(grant.getAuthority()))))
                         .requestMatchers(HttpMethod.POST, "/api/bot/orders")
                         .access((authentication, context) -> new AuthorizationDecision(
                                 validSimulatorKey(context.getRequest().getHeader("X-Simulator-Key"))))

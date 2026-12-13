@@ -16,6 +16,7 @@ import com.example.demo.entity.Trade;
 import com.example.demo.entity.User;
 import com.example.demo.entity.Wallet;
 import com.example.demo.service.OrderService;
+import com.example.demo.service.PositionLedger;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
@@ -44,7 +45,7 @@ class BotOrderServiceTest {
     private final PortfolioRepo portfolios = mock(PortfolioRepo.class);
     private final TradeRepo trades = mock(TradeRepo.class);
     private final OrderService service = new OrderService(orders, stocks, wallets, portfolios,
-            trades, Mappers.getMapper(OrderMapper.class));
+            trades, Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class));
 
     @Test
     void botOrdersStayIsolatedByStockAndReplayDoesNotConsumeLiquidityTwice() {

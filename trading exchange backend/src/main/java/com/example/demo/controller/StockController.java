@@ -1,6 +1,12 @@
 package com.example.demo.controller;
 
 import com.example.demo.dto.StockResponse;
+import com.example.demo.entity.Stock;
+import com.example.demo.service.OrderService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import com.example.demo.service.StockService;
 import com.fasterxml.jackson.annotation.JsonView;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +27,15 @@ public class StockController {
 
     private final StockService stockService;
     private final TradeService tradeService;
+    private final OrderService orderService;
+
+    public record TradingStatusRequest(@NotNull Stock.TradingStatus status) {}
+
+    @PatchMapping("/api/admin/stocks/{stockId}/status")
+    public OrderService.StatusChange changeStatus(@PathVariable UUID stockId,
+                                                  @Valid @RequestBody TradingStatusRequest request) {
+        return orderService.changeTradingStatus(stockId, request.status());
+    }
 
     @GetMapping("/api/stocks/quotes")
     public List<com.example.demo.Repository.StockRepo.Quote> quotes() {

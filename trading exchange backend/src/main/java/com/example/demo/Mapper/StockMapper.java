@@ -33,7 +33,7 @@ public class StockMapper {
                 .companyName(dto.getCompanyName())
                 .currentPrice(dto.getCurrentPrice())
                 .totalShares(dto.getTotalShares())
-                .status(dto.getStatus())
+                .status(dto.getStatus() == null ? Stock.TradingStatus.INACTIVE.name() : dto.getStatus())
                 .exchange(dto.getExchange())
                 .sector(dto.getSector())
                 .previousClose(dto.getPreviousClose())

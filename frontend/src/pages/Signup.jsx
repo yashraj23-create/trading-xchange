@@ -3,21 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Eye, EyeOff, Lock, Mail, User, ShieldCheck, ArrowRight, TrendingUp } from "lucide-react";
 
-const SIGNUP_URL = "https://misty-painedly-cleotilde.ngrok-free.dev/user/signup";
-
-function getToken(responseData) {
-  const token =
-    responseData?.token ??
-    responseData?.accessToken ??
-    responseData?.access_token ??
-    responseData?.jwt ??
-    responseData?.data?.token ??
-    responseData?.data?.accessToken ??
-    responseData?.data?.access_token ??
-    responseData?.data?.jwt;
-
-  return typeof token === "string" && token.trim() ? token.trim() : null;
-}
+import { request } from "../services/apiClient";
 
 export default function Signup() {
   const { authenticate, isAuthenticated } = useAuth();
@@ -44,8 +30,8 @@ export default function Signup() {
     const errs = {};
     if (!fullName.trim()) {
       errs.fullName = "Full name is required";
-    } else if (fullName.trim().length < 2) {
-      errs.fullName = "Name must be at least 2 characters";
+    } else if (fullName.trim().length < 3 || fullName.trim().length > 30) {
+      errs.fullName = "Name must be 3 to 30 characters";
     }
 
     if (!email.trim()) {
@@ -82,48 +68,12 @@ export default function Signup() {
 
     setLoading(true);
     try {
-      const response = await fetch(SIGNUP_URL, {
+      const response = await request("/user/signup", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        body: JSON.stringify({
-          username: fullName.trim(),
-          email: email.trim(),
-          password
-        })
+        headers: { "ngrok-skip-browser-warning": "true" },
+        body: { username: fullName.trim(), email: email.trim(), password },
       });
-
-      const responseText = await response.text();
-      let responseData = null;
-      if (responseText) {
-        try {
-          responseData = JSON.parse(responseText);
-        } catch {
-          responseData = responseText;
-        }
-      }
-
-      if (!response.ok) {
-        const message =
-          typeof responseData === "object" &&
-          (responseData?.message || responseData?.error);
-        throw new Error(
-          message || `Signup failed with status ${response.status}.`
-        );
-      }
-
-      const token = getToken(responseData);
-      if (!token) {
-        throw new Error("Signup succeeded, but the server did not return a valid token.");
-      }
-
-      const user = responseData?.user || responseData?.data?.user || {
-        name: fullName.trim(),
-        email: email.trim()
-      };
-      authenticate(token, user);
+      authenticate(response?.token);
       navigate("/trading", { replace: true });
     } catch (error) {
       setAuthError(

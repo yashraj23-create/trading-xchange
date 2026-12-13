@@ -1,7 +1,7 @@
 package com.example.demo.dto;
 
 
-import jakarta.validation.constraints.DecimalMin;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -15,6 +15,10 @@ import java.math.BigDecimal;
 public class DepositRequest {
 
     @NotNull
-    @DecimalMin(value = "0.01")
     private BigDecimal amount;
+
+    @JsonAnySetter
+    public void rejectUnknownField(String name, Object value) {
+        throw new IllegalArgumentException("Unsupported deposit field");
+    }
 }

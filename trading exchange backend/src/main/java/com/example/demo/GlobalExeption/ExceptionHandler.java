@@ -53,6 +53,11 @@ public class ExceptionHandler {
             exceptionDTO.setErrorMessage("Order submission failed");
             return ResponseEntity.internalServerError().body(exceptionDTO);
         }
+        if ("POST".equals(request.getMethod()) && "/wallet/deposit".equals(request.getServletPath())) {
+            log.error("Wallet deposit failed", ex);
+            exceptionDTO.setErrorMessage("Wallet deposit could not be confirmed");
+            return ResponseEntity.internalServerError().body(exceptionDTO);
+        }
         exceptionDTO.setErrorMessage(ex.getMessage());
         return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE).body(exceptionDTO);
     }

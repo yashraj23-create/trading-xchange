@@ -21,6 +21,7 @@ import com.example.demo.entity.Wallet;
 import com.example.demo.matching.OrderBook;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -48,8 +49,8 @@ import java.util.stream.IntStream;
 @RequiredArgsConstructor
 public class OrderService {
 
+    private static final EnumSet<OrderStatus> ACTIVE_STATUSES = EnumSet.of(OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED);
     private static final BigDecimal MIN_LIMIT_PRICE = new BigDecimal("0.01");
-    private static final BigDecimal MAX_NOTIONAL_EXCLUSIVE = new BigDecimal("1000000000000000");
     private static final BigDecimal MARKET_BUY_MULTIPLIER = new BigDecimal("1.05");
     private static final BigDecimal MARKET_SELL_MULTIPLIER = new BigDecimal("0.95");
 
@@ -59,6 +60,7 @@ public class OrderService {
     private final PortfolioRepo portfolioRepo;
     private final TradeRepo tradeRepo;
     private final OrderMapper orderMapper;
+    private final PositionLedger positionLedger;
 
     private static final int MAX_RESTING_BOTS = 1_000;
     private static final int MAX_RECENT_BOTS = 4_096;
@@ -86,32 +88,7 @@ public class OrderService {
 
     @Transactional
     public BotSubmission submitBotOrder(PlaceOrderRequest request, UUID key) {
-        validateSubmission(request, key);
-        if (request.orderType() != OrderType.LIMIT
-                || notional(request.price(), request.quantity()).compareTo(MAX_NOTIONAL_EXCLUSIVE) >= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provide a supported limit order");
-        }
-        lockMatching(request.stockId());
-        Stock stock = lockStock(request.stockId());
-        if (!"ACTIVE".equalsIgnoreCase(stock.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Stock is not tradable");
-        }
-        BotState state = botStates.getOrDefault(stock.getId(), new BotState(List.of(), Map.of()));
-        BotReceipt receipt = state.recent().get(key);
-        if (receipt != null) {
-            if (!receipt.request().equals(request)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulator key already used for another order");
-            }
-            return receipt.submission();
-        }
-        if (state.resting().stream().anyMatch(order -> order.key().equals(key))) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulator order is already resting");
-        }
-        Order incoming = Order.builder().stock(stock).side(request.side()).orderType(OrderType.LIMIT)
-                .idempotencyKey(key).price(request.price().setScale(4)).quantity(request.quantity())
-                .remainingQty(request.quantity()).status(OrderStatus.OPEN).build();
-        matchLimitOrder(incoming, activeOrders(stock.getId()), request);
-        return new BotSubmission(key, incoming.getRemainingQty(), incoming.getStatus());
+        return admit(request, key, null, true).bot();
     }
 
     private void lockMatching(UUID stockId) {
@@ -130,48 +107,96 @@ public class OrderService {
 
     @Transactional
     public Submission submitOrder(PlaceOrderRequest request, UUID idempotencyKey, User user) {
-        validateSubmission(request, idempotencyKey);
+        return admit(request, idempotencyKey, user, false).user();
+    }
+
+    @Transactional
+    public Submission placeLimitOrder(CreateOrderRequest request, UUID key, User user) {
+        var submission = new PlaceOrderRequest(request.getStockId(), request.getSide(), request.getOrderType(),
+                request.getQuantity(), request.getPrice());
+        return admit(submission, key == null ? UUID.randomUUID() : key, user, true).user();
+    }
+
+    private record Admission(Submission user, BotSubmission bot) {}
+
+    private Admission admit(PlaceOrderRequest request, UUID key, User user, boolean limitOnly) {
+        validateSubmission(request, key, limitOnly);
         lockMatching(request.stockId());
         Stock stock = lockStock(request.stockId());
+        boolean simulator = user == null;
 
-        var previous = orderRepo.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey);
-        if (previous.isPresent()) {
-            return replaySubmission(previous.get(), request);
+        if (simulator) {
+            request = new PlaceOrderRequest(request.stockId(), request.side(), request.orderType(),
+                    request.quantity(), request.price().setScale(4));
+            BotState state = botStates.get(stock.getId());
+            if (state != null) {
+                BotReceipt receipt = state.recent().get(key);
+                if (receipt != null) {
+                    if (!receipt.request().equals(request)) {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulator key already used for another order");
+                    }
+                    return new Admission(null, receipt.submission());
+                }
+                if (state.resting().stream().anyMatch(order -> order.key().equals(key))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulator order is already resting");
+                }
+            }
+        } else {
+            var previous = orderRepo.findByUserIdAndIdempotencyKey(user.getId(), key);
+            if (previous.isPresent()) {
+                return new Admission(replaySubmission(previous.get(), request), null);
+            }
         }
 
-        if (!"ACTIVE".equalsIgnoreCase(stock.getStatus())) {
+        BigDecimal price = validateInstrument(request, stock);
+        Order incoming = Order.builder().user(user).stock(stock).side(request.side())
+                .orderType(request.orderType()).price(price).quantity(request.quantity())
+                .remainingQty(request.quantity()).status(OrderStatus.OPEN).idempotencyKey(key).build();
+        Submission result = matchOrder(incoming, activeOrders(stock.getId()), request);
+        return simulator ? new Admission(null, new BotSubmission(key, incoming.getRemainingQty(), incoming.getStatus()))
+                : new Admission(result, null);
+    }
+
+    private BigDecimal validateInstrument(PlaceOrderRequest request, Stock stock) {
+        if (!Stock.TradingStatus.ACTIVE.name().equals(stock.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Stock is not tradable");
+        }
+        if (request.quantity() % stock.getLotSize() != 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quantity must be a multiple of the instrument lot size");
+        }
+        if (request.quantity() > stock.getMaxOrderQuantity()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Order quantity exceeds the instrument maximum");
         }
         BigDecimal price = request.orderType() == OrderType.LIMIT
                 ? request.price().setScale(4) : marketProtectionPrice(stock, request.side());
-        BigDecimal value = notional(price, request.quantity());
-        if (value.compareTo(MAX_NOTIONAL_EXCLUSIVE) >= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Order value exceeds the supported maximum");
+        if (request.orderType() == OrderType.LIMIT && price.remainder(stock.getTickSize()).signum() != 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Limit price must be a multiple of the instrument tick size");
         }
-
-        Order order = Order.builder().user(user).stock(stock).side(request.side())
-                .orderType(request.orderType()).price(price).quantity(request.quantity())
-                .remainingQty(request.quantity()).status(OrderStatus.OPEN)
-                .createdAt(Instant.now().truncatedTo(ChronoUnit.MICROS)).idempotencyKey(idempotencyKey)
-                .build();
-        if (request.orderType() == OrderType.LIMIT) {
-            return matchLimitOrder(order, activeOrders(stock.getId()), request);
+        if (notional(price, request.quantity()).compareTo(stock.getMaxOrderNotional()) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Order value exceeds the instrument maximum");
         }
-
-        Wallet wallet = lockWallet(user.getId());
-        previous = orderRepo.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey);
-        if (previous.isPresent()) {
-            return replaySubmission(previous.get(), request);
-        }
-        if (order.getSide() == OrderSide.BUY) {
-            reserveCash(wallet, value);
-        } else {
-            verifyAvailableShares(order, activeOrders(stock.getId()));
-        }
-        return new Submission(orderMapper.toResponse(orderRepo.save(order)), false);
+        return price;
     }
 
     public record Submission(OrderResponse order, boolean replayed) {}
+    public record OrderHistory(List<OrderResponse> orders, boolean hasNext) {}
+
+    @Transactional(readOnly = true)
+    public OrderHistory listOrders(User user, boolean openOnly, int page, int size) {
+        if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid order history page or size");
+        }
+        var pageable = PageRequest.of(page, size);
+        var orders = openOnly
+                ? orderRepo.findByUserIdAndStatusInOrderByCreatedAtDescIdDesc(user.getId(), ACTIVE_STATUSES, pageable)
+                : orderRepo.findByUserIdOrderByCreatedAtDescIdDesc(user.getId(), pageable);
+        return new OrderHistory(orders.map(orderMapper::toResponse).getContent(), orders.hasNext());
+    }
+
+    @Transactional(readOnly = true)
+    public BigDecimal reservedCash(User user) {
+        return orderRepo.findReservedCash(user.getId(), OrderSide.BUY, ACTIVE_STATUSES).orElse(BigDecimal.ZERO);
+    }
 
     private Submission replaySubmission(Order order, PlaceOrderRequest request) {
         if (!order.getStock().getId().equals(request.stockId())
@@ -183,26 +208,12 @@ public class OrderService {
         return new Submission(orderMapper.toResponse(order), true);
     }
 
-    @Transactional
-    public OrderResponse placeLimitOrder(CreateOrderRequest request, User user) {
-        validateLimitOrder(request);
-        lockMatching(request.getStockId());
-        Stock stock = lockStock(request.getStockId());
-        List<Order> active = activeOrders(stock.getId());
-
-        Order incoming = orderMapper.toEntity(request);
-        incoming.setStock(stock);
-        incoming.setUser(user);
-        incoming.setRemainingQty(request.getQuantity());
-        incoming.setStatus(OrderStatus.OPEN);
-        return matchLimitOrder(incoming, active, null).order();
-    }
-
-    private Submission matchLimitOrder(Order incoming, List<Order> active, PlaceOrderRequest request) {
+    private Submission matchOrder(Order incoming, List<Order> active, PlaceOrderRequest request) {
         // Rebuild under the stock lock and capture any crossing orders stored before matching was enabled.
         OrderBook book = new OrderBook();
         Map<String, Order> ordersById = new HashMap<>();
         List<com.example.demo.matching.Trade> fills = new ArrayList<>();
+        List<Order> cancelled = new ArrayList<>();
         UUID stockId = incoming.getStock().getId();
         boolean simulator = incoming.getUser() == null;
         BotState state = botStates.get(stockId);
@@ -218,7 +229,7 @@ public class OrderService {
             if (order.getOrderType() == OrderType.LIMIT) {
                 String orderId = bookId(order);
                 ordersById.put(orderId, order);
-                fills.addAll(book.submit(toMatchingOrder(order, orderId)));
+                collectMatches(book, order, orderId, fills, cancelled);
             }
         }
 
@@ -229,12 +240,12 @@ public class OrderService {
         incoming.setCreatedAt(acceptedAt);
         String incomingBookId = "incoming";
         ordersById.put(incomingBookId, incoming);
-        fills.addAll(book.submit(toMatchingOrder(incoming, incomingBookId)));
+        collectMatches(book, incoming, incomingBookId, fills, cancelled);
 
         // Wallet locks are acquired in a consistent order across all stocks.
         TreeSet<UUID> walletOwners = new TreeSet<>();
         UUID userId = simulator ? null : incoming.getUser().getId();
-        if (!simulator && (incoming.getSide() == OrderSide.BUY || request != null)) {
+        if (!simulator) {
             walletOwners.add(userId);
         }
         for (var fill : fills) {
@@ -247,11 +258,16 @@ public class OrderService {
                 walletOwners.add(seller.getId());
             }
         }
+        for (Order order : cancelled) {
+            if (order.getSide() == OrderSide.BUY) {
+                walletOwners.add(order.getUser().getId());
+            }
+        }
         Map<UUID, Wallet> wallets = new HashMap<>();
         for (UUID owner : walletOwners) {
             wallets.put(owner, lockWallet(owner));
         }
-        if (!simulator && request != null) {
+        if (!simulator) {
             var previous = orderRepo.findByUserIdAndIdempotencyKey(userId, incoming.getIdempotencyKey());
             if (previous.isPresent()) {
                 return replaySubmission(previous.get(), request);
@@ -262,24 +278,35 @@ public class OrderService {
             if (incoming.getSide() == OrderSide.BUY) {
                 reserveCash(wallets.get(userId), notional(incoming.getPrice(), incoming.getQuantity()));
             } else {
-                verifyAvailableShares(incoming, active);
+                verifyAvailableShares(incoming);
             }
             orderRepo.save(incoming);
+            if (incoming.getSide() == OrderSide.SELL) {
+                positionLedger.reserve(incoming);
+            }
         }
 
         for (var fill : fills) {
             Order buy = ordersById.get(fill.buyOrderId);
             Order sell = ordersById.get(fill.sellOrderId);
-            if (buy.getUser() != null && sell.getUser() != null
-                    && buy.getUser().getId().equals(sell.getUser().getId())) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Self-trades are prohibited");
-            }
             settle(buy, sell, fill.price, fill.quantity, wallets);
+        }
+        for (Order order : cancelled) {
+            cancelRemaining(order, wallets.get(order.getUser().getId()));
         }
         if (simulator || state != null) {
             publishBotState(stockId, ordersById, simulator ? incoming : null, request, state);
         }
         return simulator ? null : new Submission(orderMapper.toResponse(incoming), false);
+    }
+
+    private void collectMatches(OrderBook book, Order order, String id,
+                                List<com.example.demo.matching.Trade> fills, List<Order> cancelled) {
+        var bookOrder = toMatchingOrder(order, id);
+        fills.addAll(book.submit(bookOrder));
+        if (bookOrder.getStatus() == com.example.demo.matching.Order.Status.CANCELLED) {
+            cancelled.add(order);
+        }
     }
 
     private static String bookId(Order order) {
@@ -307,7 +334,10 @@ public class OrderService {
                 recent.remove(recent.keySet().iterator().next());
             }
         }
-        BotState next = new BotState(resting, recent);
+        publishAfterCommit(stockId, new BotState(resting, recent));
+    }
+
+    private void publishAfterCommit(UUID stockId, BotState next) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
@@ -337,10 +367,13 @@ public class OrderService {
         return price;
     }
 
-    private void validateSubmission(PlaceOrderRequest request, UUID idempotencyKey) {
+    private void validateSubmission(PlaceOrderRequest request, UUID idempotencyKey, boolean limitOnly) {
         if (request == null || request.stockId() == null || request.side() == null || request.orderType() == null
                 || request.quantity() == null || request.quantity() <= 0 || idempotencyKey == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provide a stock ID, side, type, positive quantity and idempotency key");
+        }
+        if (limitOnly && request.orderType() != OrderType.LIMIT) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "This endpoint accepts limit orders only");
         }
         if (request.orderType() == OrderType.LIMIT && (request.price() == null
                 || request.price().compareTo(MIN_LIMIT_PRICE) < 0 || request.price().stripTrailingZeros().scale() > 4)) {
@@ -349,6 +382,36 @@ public class OrderService {
         if (request.orderType() == OrderType.MARKET && request.price() != null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Omit price for a market order");
         }
+    }
+
+    public record StatusChange(UUID stockId, Stock.TradingStatus status, int cancelledOrders, int cancelledBotOrders) {}
+
+    @Transactional
+    public StatusChange changeTradingStatus(UUID stockId, Stock.TradingStatus status) {
+        lockMatching(stockId);
+        Stock stock = lockStock(stockId);
+        List<Order> open = status == Stock.TradingStatus.ACTIVE ? List.of() : activeOrders(stockId);
+        Map<UUID, Wallet> wallets = new HashMap<>();
+        open.stream().filter(order -> order.getSide() == OrderSide.BUY)
+                .map(order -> order.getUser().getId()).distinct().sorted()
+                .forEach(owner -> wallets.put(owner, lockWallet(owner)));
+        for (Order order : open) {
+            cancelRemaining(order, wallets.get(order.getUser().getId()));
+        }
+
+        BotState state = botStates.get(stockId);
+        int cancelledBots = 0;
+        if (status != Stock.TradingStatus.ACTIVE && state != null && !state.resting().isEmpty()) {
+            Map<UUID, BotReceipt> receipts = new LinkedHashMap<>(state.recent());
+            for (BotOrder bot : state.resting()) {
+                receipts.computeIfPresent(bot.key(), (key, receipt) -> new BotReceipt(receipt.request(),
+                        new BotSubmission(key, bot.remaining(), OrderStatus.CANCELLED)));
+            }
+            cancelledBots = state.resting().size();
+            publishAfterCommit(stockId, new BotState(List.of(), receipts));
+        }
+        stock.setStatus(status.name());
+        return new StatusChange(stockId, status, open.size(), cancelledBots);
     }
 
     @Transactional
@@ -364,24 +427,23 @@ public class OrderService {
         if (order.getStatus() == OrderStatus.FILLED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Filled orders cannot be canceled");
         }
-        if (order.getSide() == OrderSide.BUY) {
-            Wallet wallet = lockWallet(user.getId());
-            wallet.setBalance(wallet.getBalance().add(notional(order.getPrice(), order.getRemainingQty())));
-        }
-        // Cancelled sell orders are excluded from the active-share hold calculation.
-        order.setStatus(OrderStatus.CANCELLED);
+        Wallet wallet = order.getSide() == OrderSide.BUY ? lockWallet(user.getId()) : null;
+        cancelRemaining(order, wallet);
         return orderMapper.toResponse(order);
     }
 
-    private void verifyAvailableShares(Order order, List<Order> active) {
-        UUID owner = order.getUser().getId();
-        long held = active.stream()
-                .filter(existing -> existing.getSide() == OrderSide.SELL && existing.getUser().getId().equals(owner))
-                .mapToLong(Order::getRemainingQty)
-                .sum();
-        long owned = portfolioRepo.findByUserIdAndStockId(owner, order.getStock().getId())
-                .map(Portfolio::getQuantity).orElse(0L);
-        if (order.getQuantity() > owned - held) {
+    private void cancelRemaining(Order order, Wallet wallet) {
+        if (order.getSide() == OrderSide.BUY) {
+            wallet.setBalance(wallet.getBalance().add(notional(order.getPrice(), order.getRemainingQty())));
+        } else {
+            positionLedger.release(order);
+        }
+        order.setStatus(OrderStatus.CANCELLED);
+    }
+
+    private void verifyAvailableShares(Order order) {
+        var balance = positionLedger.balance(order.getUser().getId(), order.getStock().getId());
+        if (order.getQuantity() > balance.available()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Insufficient available shares");
         }
     }
@@ -411,9 +473,11 @@ public class OrderService {
         applyFill(buy, quantity);
         applyFill(sell, quantity);
         stock.setCurrentPrice(price);
-        tradeRepo.save(Trade.builder().buyOrder(buyerUser == null ? null : buy)
+        Trade trade = Trade.builder().buyOrder(buyerUser == null ? null : buy)
                 .sellOrder(sellerUser == null ? null : sell).stock(stock).buyer(buyerUser).seller(sellerUser)
-                .price(price).quantity(quantity).tradeTime(Instant.now()).build());
+                .price(price).quantity(quantity).tradeTime(Instant.now()).build();
+        tradeRepo.save(trade);
+        positionLedger.settle(trade);
     }
 
     private void creditShares(User user, Stock stock, long quantity, BigDecimal proceeds) {
@@ -437,14 +501,15 @@ public class OrderService {
 
     private List<Order> activeOrders(UUID stockId) {
         return orderRepo.findByStockIdAndStatusInOrderByCreatedAtAscIdAsc(
-                stockId, EnumSet.of(OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED));
+                stockId, ACTIVE_STATUSES);
     }
 
     private com.example.demo.matching.Order toMatchingOrder(Order order, String orderId) {
         return new com.example.demo.matching.Order(orderId,
                 com.example.demo.matching.Order.Side.valueOf(order.getSide().name()),
-                com.example.demo.matching.Order.Type.LIMIT,
-                order.getPrice(), order.getRemainingQty(), order.getCreatedAt());
+                com.example.demo.matching.Order.Type.valueOf(order.getOrderType().name()),
+                order.getPrice(), order.getRemainingQty(), order.getCreatedAt(),
+                order.getUser() == null ? null : order.getUser().getId());
     }
 
     private Stock lockStock(UUID stockId) {
@@ -459,17 +524,5 @@ public class OrderService {
 
     private BigDecimal notional(BigDecimal price, long quantity) {
         return price.multiply(BigDecimal.valueOf(quantity));
-    }
-
-    private void validateLimitOrder(CreateOrderRequest request) {
-        if (request == null || request.getStockId() == null || request.getSide() == null
-                || request.getOrderType() != OrderType.LIMIT || request.getQuantity() == null
-                || request.getQuantity() <= 0 || request.getPrice() == null
-                || request.getPrice().compareTo(new BigDecimal("0.01")) < 0
-                || request.getPrice().stripTrailingZeros().scale() > 4
-                || notional(request.getPrice(), request.getQuantity()).compareTo(new BigDecimal("1000000000000000")) >= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Provide a stock, side, positive quantity and valid limit price with up to four decimal places");
-        }
     }
 }

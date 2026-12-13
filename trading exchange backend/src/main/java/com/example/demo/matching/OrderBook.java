@@ -21,12 +21,17 @@ public class OrderBook {
             Map.Entry<BigDecimal, LinkedList<Order>> best = opposite.firstEntry();
             BigDecimal bestPrice = best.getKey();
 
-            if (incoming.getType() == Order.Type.LIMIT && !priceCrosses(incoming, bestPrice)) {
+            if (incoming.getPrice() != null && !priceCrosses(incoming, bestPrice)) {
                 break;
             }
 
             LinkedList<Order> queue = best.getValue();
             Order resting = queue.peekFirst();
+
+            if (incoming.getOwnerId() != null && incoming.getOwnerId().equals(resting.getOwnerId())) {
+                incoming.cancel();
+                return trades;
+            }
 
             long matchQty = Math.min(incoming.remainingQuantity(), resting.remainingQuantity());
             resting.fill(matchQty);
@@ -80,9 +85,9 @@ public class OrderBook {
                 || order.getQuantity() <= 0 || order.getStatus() != Order.Status.NEW) {
             throw new IllegalArgumentException("A new order must have an ID, side, type and positive quantity");
         }
-        if (order.getType() == Order.Type.LIMIT
-                && (order.getPrice() == null || order.getPrice().signum() <= 0)) {
-            throw new IllegalArgumentException("Limit price must be positive");
+        if ((order.getType() == Order.Type.LIMIT && order.getPrice() == null)
+                || (order.getPrice() != null && order.getPrice().signum() <= 0)) {
+            throw new IllegalArgumentException("Order price bound must be positive");
         }
         if (ordersById.containsKey(order.getId())) {
             throw new IllegalArgumentException("An active order already has ID " + order.getId());
