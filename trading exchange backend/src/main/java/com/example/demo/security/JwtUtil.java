@@ -1,7 +1,7 @@
 package com.example.demo.security;
 
 import java.nio.charset.StandardCharsets;
-import java.security.Key;
+import java.time.Instant;
 import java.util.Date;
 
 import io.jsonwebtoken.Claims;
@@ -54,10 +54,14 @@ public class JwtUtil {
     public boolean validateToken(String token, String username) {
         try {
             String extractedUsername = extractUsername(token);
-            return (username.equals(extractedUsername) && !isTokenExpired(token));
+            return username.equals(extractedUsername) && !isTokenExpired(token);
         } catch (JwtException | IllegalArgumentException e) {
             return false;
         }
+    }
+
+    Instant expiresAt(String token) {
+        return parseClaims(token).getExpiration().toInstant();
     }
 
     private boolean isTokenExpired(String token) {

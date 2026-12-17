@@ -1,8 +1,13 @@
 import React, { useState } from "react";
 import { Layers } from "lucide-react";
 
+const formatPrice = (price) => price == null
+  ? "—"
+  : `₹${price.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+
 export default function OrderBook({
   orderBook,
+  status,
   onSelectPrice
 }) {
   const [filterMode, setFilterMode] = useState("all"); // 'all' | 'bids' | 'asks'
@@ -14,7 +19,7 @@ export default function OrderBook({
           <Layers className="w-3.5 h-3.5 text-blue-400" />
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">Order Book</span>
         </div>
-        <div className="p-4 text-xs text-slate-500 text-center">Order book data unavailable</div>
+        <div className="p-4 text-xs text-slate-500 text-center">{status}</div>
       </div>
     );
   }
@@ -88,6 +93,9 @@ export default function OrderBook({
       <div className="flex-1 overflow-y-auto flex flex-col justify-between text-xs font-mono">
         {/* ASKS (SELLERS) - RED */}
         <div className="flex flex-col justify-end space-y-0.5 pt-1">
+          {filterMode !== "bids" && asks.length === 0 && (
+            <div className="px-3 py-1 text-slate-500">No sell orders</div>
+          )}
           {visibleAsks.map((ask, idx) => (
             <div
               key={`ask-${ask.price}-${idx}`}
@@ -101,7 +109,7 @@ export default function OrderBook({
               />
 
               <div className="col-span-5 text-rose-400 font-semibold tabular-numbers relative z-10">
-                ₹{ask.price.toFixed(2)}
+                {formatPrice(ask.price)}
               </div>
               <div className="col-span-3 text-right text-slate-300 tabular-numbers relative z-10">
                 {ask.quantity}
@@ -118,25 +126,28 @@ export default function OrderBook({
           <div className="flex items-center gap-1.5">
             <span className="text-slate-400">Spread:</span>
             <span className="text-white font-semibold tabular-numbers">
-              ₹{spread.toFixed(2)}
+              {formatPrice(spread)}
             </span>
             <span className="text-[10px] text-slate-500">
-              ({spreadPercent.toFixed(2)}%)
+              {spreadPercent != null && `(${spreadPercent.toFixed(2)}%)`}
             </span>
           </div>
 
           <div className="flex items-center gap-3 text-[10px] text-slate-400">
             <span>
-              Bid: <strong className="text-emerald-400">₹{bestBid.toFixed(2)}</strong>
+              Bid: <strong className="text-emerald-400">{formatPrice(bestBid)}</strong>
             </span>
             <span>
-              Ask: <strong className="text-rose-400">₹{bestAsk.toFixed(2)}</strong>
+              Ask: <strong className="text-rose-400">{formatPrice(bestAsk)}</strong>
             </span>
           </div>
         </div>
 
         {/* BIDS (BUYERS) - GREEN */}
         <div className="flex flex-col space-y-0.5 pb-1">
+          {filterMode !== "asks" && bids.length === 0 && (
+            <div className="px-3 py-1 text-slate-500">No buy orders</div>
+          )}
           {visibleBids.map((bid, idx) => (
             <div
               key={`bid-${bid.price}-${idx}`}
@@ -150,7 +161,7 @@ export default function OrderBook({
               />
 
               <div className="col-span-5 text-emerald-400 font-semibold tabular-numbers relative z-10">
-                ₹{bid.price.toFixed(2)}
+                {formatPrice(bid.price)}
               </div>
               <div className="col-span-3 text-right text-slate-300 tabular-numbers relative z-10">
                 {bid.quantity}
@@ -166,7 +177,7 @@ export default function OrderBook({
       {/* Footer tip */}
       <div className="px-3 py-1.5 border-t border-apex-border bg-apex-panel text-[10px] text-slate-500 font-mono flex items-center justify-between shrink-0">
         <span>Click price to fill limit order</span>
-        <span>Realtime Depth</span>
+        <span role="status">{status}</span>
       </div>
     </div>
   );

@@ -37,14 +37,22 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
 import java.time.Duration;
 import java.time.Instant;
 import com.example.demo.service.TradeService;
 import com.example.demo.service.PositionLedger;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -635,6 +643,115 @@ class OrderSubmissionPostgresTest {
         assertEquals(0, json.readTree(send(client, "GET", "/api/orders?openOnly=true", buyerToken, null).body())
                 .get("orders").size());
         assertEquals(0, new BigDecimal("1670").compareTo(wallets.findByUserId(buyer.getId()).orElseThrow().getBalance()));
+    }
+
+    @Test
+    void marketDepthSocketPublishesCommittedChangesAndIsolatesInstruments() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        Stock stock = positionStock(suffix);
+        Stock other = positionStock("other-" + suffix);
+        User buyer = createTrader("depth-buyer-" + suffix, "2000");
+        String token = jwt.generateToken(new UserPrinciple(buyer));
+        HttpClient client = HttpClient.newHttpClient();
+        URI uri = depthSocketUri(stock);
+
+        assertDepthHandshakeRejected(client.newWebSocketBuilder().subprotocols("apex.depth.v1"), uri);
+        assertDepthHandshakeRejected(client.newWebSocketBuilder()
+                .subprotocols("apex.depth.v1", "bearer.invalid"), uri);
+        assertDepthHandshakeRejected(client.newWebSocketBuilder().header("Origin", "https://untrusted.invalid")
+                .subprotocols("apex.depth.v1", "bearer." + token), uri);
+
+        var feed = new DepthFeed();
+        var otherFeed = new DepthFeed();
+        WebSocket socket = openDepthSocket(client, uri, token, feed);
+        WebSocket otherSocket = openDepthSocket(client, depthSocketUri(other), token, otherFeed);
+        try {
+            assertEquals("apex.depth.v1", socket.getSubprotocol());
+            assertEquals(stock.getId().toString(), feed.next().get("stockId").asText());
+            assertEquals(other.getId().toString(), otherFeed.next().get("stockId").asText());
+
+            UUID bidKey = UUID.randomUUID();
+            String bid = limitBody(stock, 6, "100");
+            assertEquals(201, submit(client, "/api/orders", token, bidKey, bid).statusCode());
+            assertEquals(6, feed.next().get("bids").get(0).get("quantity").asLong());
+
+            String botAsk = limitBody(stock, 2, "100").replace("BUY", "SELL");
+            assertEquals(200, submit(client, "/api/bot/orders", token, UUID.randomUUID(), botAsk).statusCode());
+            assertEquals(4, feed.next().get("bids").get(0).get("quantity").asLong());
+
+            UUID orderId = orders.findByUserIdAndIdempotencyKey(buyer.getId(), bidKey).orElseThrow().getId();
+            transaction.executeWithoutResult(status -> {
+                orderService.cancelOrder(orderId, buyer);
+                status.setRollbackOnly();
+            });
+            assertNull(feed.messages.poll(500, TimeUnit.MILLISECONDS));
+            var rest = send(client, "GET", "/api/stocks/" + stock.getId() + "/order-book", token, null);
+            assertEquals(200, rest.statusCode());
+            assertEquals(4, new JsonMapper().readTree(rest.body()).get("bids").get(0).get("quantity").asLong());
+
+            assertEquals(200, send(client, "DELETE", "/order/" + orderId, token, null).statusCode());
+            assertEquals(0, feed.next().get("bids").size());
+            assertEquals(200, send(client, "DELETE", "/order/" + orderId, token, null).statusCode());
+            assertNull(feed.messages.poll(500, TimeUnit.MILLISECONDS));
+
+            assertEquals(200, submit(client, "/api/bot/orders", token, UUID.randomUUID(), botAsk).statusCode());
+            assertEquals(2, feed.next().get("asks").get(0).get("quantity").asLong());
+            orderService.changeTradingStatus(stock.getId(), Stock.TradingStatus.HALTED);
+            assertEquals(0, feed.next().get("asks").size());
+            assertNull(otherFeed.messages.poll(250, TimeUnit.MILLISECONDS));
+        } finally {
+            socket.abort();
+            otherSocket.abort();
+        }
+
+        var reconnected = new DepthFeed();
+        WebSocket newest = openDepthSocket(client, uri, token, reconnected);
+        try {
+            var snapshot = reconnected.next();
+            assertEquals(0, snapshot.get("bids").size());
+            assertEquals(0, snapshot.get("asks").size());
+        } finally {
+            newest.abort();
+        }
+    }
+
+    private URI depthSocketUri(Stock stock) {
+        return URI.create("ws://localhost:" + port + "/api/market-depth?stockId=" + stock.getId());
+    }
+
+    private WebSocket openDepthSocket(HttpClient client, URI uri, String token, DepthFeed feed) throws Exception {
+        return client.newWebSocketBuilder().header("Origin", "http://localhost:5173")
+                .subprotocols("apex.depth.v1", "bearer." + token)
+                .buildAsync(uri, feed).get(10, TimeUnit.SECONDS);
+    }
+
+    private void assertDepthHandshakeRejected(WebSocket.Builder builder, URI uri) {
+        var exception = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> builder.buildAsync(uri, new DepthFeed()).get(10, TimeUnit.SECONDS));
+        var rejected = assertInstanceOf(WebSocketHandshakeException.class, exception.getCause());
+        assertEquals(403, rejected.getResponse().statusCode());
+    }
+
+    private static class DepthFeed implements WebSocket.Listener {
+        private final LinkedBlockingQueue<String> messages = new LinkedBlockingQueue<>();
+        private final StringBuilder frame = new StringBuilder();
+
+        @Override
+        public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+            frame.append(data);
+            if (last) {
+                messages.add(frame.toString());
+                frame.setLength(0);
+            }
+            socket.request(1);
+            return null;
+        }
+
+        JsonNode next() throws InterruptedException {
+            String message = messages.poll(10, TimeUnit.SECONDS);
+            assertNotNull(message, "Expected market depth snapshot");
+            return new JsonMapper().readTree(message);
+        }
     }
 
     private void assertAdmissionRejected(HttpClient client, String path, String token, Stock stock,

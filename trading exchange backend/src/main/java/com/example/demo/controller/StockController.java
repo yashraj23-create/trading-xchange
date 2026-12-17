@@ -50,6 +50,12 @@ public class StockController {
         return tradeService.history(stockId, interval, from, to);
     }
 
+    @GetMapping("/api/stocks/{stockId}/order-book")
+    public OrderService.MarketDepth orderBook(@PathVariable UUID stockId,
+                                               @RequestParam(defaultValue = "20") int depth) {
+        return orderService.marketDepth(stockId, depth);
+    }
+
     @GetMapping("/api/stocks")
     @JsonView(StockResponse.Listing.class)
     public List<StockResponse> getActiveStocks() {

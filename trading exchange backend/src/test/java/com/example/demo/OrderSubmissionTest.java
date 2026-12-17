@@ -1,5 +1,7 @@
 package com.example.demo;
 
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.example.demo.Mapper.OrderMapper;
 import com.example.demo.Repository.OrderRepo;
 import com.example.demo.Repository.PortfolioRepo;
@@ -41,7 +43,7 @@ class OrderSubmissionTest {
     private final TradeRepo trades = mock(TradeRepo.class);
     private final PositionLedger ledger = mock(PositionLedger.class);
     private final OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-            Mappers.getMapper(OrderMapper.class), ledger);
+            Mappers.getMapper(OrderMapper.class), ledger, mock(ApplicationEventPublisher.class));
     private final User user = User.builder().id(UUID.randomUUID()).build();
     private final Stock stock = Stock.builder().id(UUID.randomUUID()).symbol("DEMO").status("ACTIVE")
             .currentPrice(new BigDecimal("100")).build();

@@ -5,7 +5,7 @@ import { request } from "../services/apiClient";
 
 export default function OrderEntry({
   instrument,
-  selectedLimitPrice,
+  selectedBookPrice,
   walletBalance,
   onOrderSuccess
 }) {
@@ -23,13 +23,13 @@ export default function OrderEntry({
 
   // Sync selected price from order book click or default to current instrument price
   useEffect(() => {
-    if (selectedLimitPrice) {
-      setLimitPrice(String(selectedLimitPrice));
+    if (selectedBookPrice) {
+      setLimitPrice(String(selectedBookPrice.price));
       setOrderType("Limit");
     } else if (instrument) {
       setLimitPrice(instrument.currentPrice == null ? "" : String(instrument.currentPrice));
     }
-  }, [selectedLimitPrice, instrument?.id]);
+  }, [selectedBookPrice, instrument?.id]);
 
   // Effective execution price for estimation
   const effectivePrice =

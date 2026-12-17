@@ -11,6 +11,7 @@ import OrdersModal from "../components/OrdersModal";
 import { useAuth } from "../context/AuthContext";
 import { request } from "../services/apiClient";
 import useLivePortfolio from "../hooks/useLivePortfolio";
+import useMarketDepth from "../hooks/useMarketDepth";
 
 export default function TradingTerminal() {
   const { authToken } = useAuth();
@@ -19,6 +20,8 @@ export default function TradingTerminal() {
   const [walletRefresh, setWalletRefresh] = useState(0);
   const [instruments, setInstruments] = useState([]);
   const [selectedStockId, setSelectedStockId] = useState(null);
+  const [selectedBookPrice, setSelectedBookPrice] = useState(null);
+  const { orderBook, status: depthStatus } = useMarketDepth(selectedStockId, authToken);
   const [loadingStocks, setLoadingStocks] = useState(true);
   const [stockError, setStockError] = useState("");
   const [isOrdersModalOpen, setIsOrdersModalOpen] = useState(false);
@@ -74,6 +77,7 @@ export default function TradingTerminal() {
   }, [authToken, walletRefresh]);
 
   const handleSelectInstrument = (stockId) => {
+    setSelectedBookPrice(null);
     setSelectedStockId(stockId);
     setShowMobileMarketWatch(false);
   };
@@ -154,7 +158,11 @@ export default function TradingTerminal() {
                   bottomTab === "orderbook" ? "block" : "hidden lg:block"
                 }`}
               >
-                <OrderBook />
+                <OrderBook
+                  orderBook={orderBook}
+                  status={selectedStockId ? depthStatus : "Select a stock"}
+                  onSelectPrice={(price) => setSelectedBookPrice({ stockId: selectedStockId, price })}
+                />
               </div>
 
               {/* Recent Trades: Visible always on lg+, controlled by tab on mobile/md */}
@@ -195,6 +203,7 @@ export default function TradingTerminal() {
                 <OrderEntry
                   key={activeInstrument.id}
                   instrument={activeInstrument}
+                  selectedBookPrice={selectedBookPrice?.stockId === activeInstrument.id ? selectedBookPrice : null}
                   walletBalance={walletBalance}
                   onOrderSuccess={handleOrderSuccess}
                 />

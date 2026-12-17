@@ -31,9 +31,13 @@ export class ApiError extends Error {
  * @param {object} options - Fetch options (method, headers, body)
  * @returns {Promise<any>}
  */
-export async function request(endpoint, options = {}) {
+export function apiUrl(endpoint) {
   const path = BASE_URL.endsWith("/api") && endpoint.startsWith("/api/") ? endpoint.slice(4) : endpoint;
-  const url = `${BASE_URL}${path}`;
+  return `${BASE_URL}${path}`;
+}
+
+export async function request(endpoint, options = {}) {
+  const url = apiUrl(endpoint);
   
   const headers = {
     "Content-Type": "application/json",

@@ -1,5 +1,7 @@
 package com.example.demo;
 
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.example.demo.Mapper.OrderMapper;
 import com.example.demo.Repository.OrderRepo;
 import com.example.demo.Repository.PortfolioRepo;
@@ -45,7 +47,7 @@ class BotOrderServiceTest {
     private final PortfolioRepo portfolios = mock(PortfolioRepo.class);
     private final TradeRepo trades = mock(TradeRepo.class);
     private final OrderService service = new OrderService(orders, stocks, wallets, portfolios,
-            trades, Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class));
+            trades, Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), mock(ApplicationEventPublisher.class));
 
     @Test
     void botOrdersStayIsolatedByStockAndReplayDoesNotConsumeLiquidityTwice() {

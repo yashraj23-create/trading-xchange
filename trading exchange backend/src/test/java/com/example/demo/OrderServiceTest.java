@@ -1,5 +1,7 @@
 package com.example.demo;
 
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.example.demo.Mapper.OrderMapper;
 import com.example.demo.Repository.OrderRepo;
 import com.example.demo.Repository.PortfolioRepo;
@@ -49,7 +51,7 @@ class OrderServiceTest {
         PortfolioRepo portfolios = mock(PortfolioRepo.class);
         TradeRepo trades = mock(TradeRepo.class);
         OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class));
+                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), mock(ApplicationEventPublisher.class));
         User buyer = User.builder().id(UUID.randomUUID()).build();
         Stock stock = Stock.builder().id(UUID.randomUUID()).status("ACTIVE").build();
         BigDecimal available = new BigDecimal("499.99");
@@ -83,7 +85,7 @@ class OrderServiceTest {
         PortfolioRepo portfolios = mock(PortfolioRepo.class);
         TradeRepo trades = mock(TradeRepo.class);
         OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class));
+                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), mock(ApplicationEventPublisher.class));
         WalletService walletService = new WalletService();
         org.springframework.test.util.ReflectionTestUtils.setField(walletService, "walletRepo", wallets);
 

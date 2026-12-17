@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.time.Instant;
 
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
@@ -49,13 +50,21 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
 
         final String authHeader = request.getHeader("Authorization");
+        String socketToken = null;
+        if (JwtHandshakeInterceptor.PATH.equals(path) && "websocket".equalsIgnoreCase(request.getHeader("Upgrade"))) {
+            socketToken = JwtHandshakeInterceptor.bearerProtocol(request);
+        }
         String username = null;
         String jwtToken = null;
+        Instant socketExpiry = null;
 
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            jwtToken = authHeader.substring(7);
+        if (socketToken != null || (authHeader != null && authHeader.startsWith("Bearer "))) {
+            jwtToken = socketToken != null ? socketToken : authHeader.substring(7);
             try {
                 username = jwtUtil.extractUsername(jwtToken);
+                if (JwtHandshakeInterceptor.PATH.equals(path)) {
+                    socketExpiry = jwtUtil.expiresAt(jwtToken);
+                }
             } catch (JwtException | IllegalArgumentException e) {
                 filterChain.doFilter(request, response);
                 return;
@@ -76,6 +85,9 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                                 userDetails, null, userDetails.getAuthorities());
 
                 SecurityContextHolder.getContext().setAuthentication(authToken);
+                if (socketExpiry != null) {
+                    request.setAttribute(JwtHandshakeInterceptor.EXPIRES_AT, socketExpiry);
+                }
             }
         }
 

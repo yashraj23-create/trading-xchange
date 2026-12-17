@@ -1,66 +1,48 @@
 package com.example.demo.security;
 
-import com.example.demo.service.UserAuthServices;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.annotation.Configuration;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.http.server.ServletServerHttpRequest;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.server.HandshakeInterceptor;
-import jakarta.servlet.http.Cookie;
-import java.security.Principal;
+
+import java.time.Instant;
 import java.util.Map;
 
-@Configuration
+@Component
 public class JwtHandshakeInterceptor implements HandshakeInterceptor {
-    @Autowired
-    private JwtUtil jwtUtil;
-    @Autowired
-    private UserAuthServices userAuthServices;
-    @Override
-    public boolean beforeHandshake(ServerHttpRequest request,
-                                   ServerHttpResponse response,
-                                   WebSocketHandler wsHandler,
-                                   Map<String, Object> attributes) {
+    public static final String PATH = "/api/market-depth";
+    public static final String PROTOCOL = "apex.depth.v1";
+    public static final String EXPIRES_AT = JwtHandshakeInterceptor.class.getName() + ".expiresAt";
 
-        ServletServerHttpRequest servlet = (ServletServerHttpRequest) request;
-
-        // 1) Try Authorization header (works for non-browser clients)
-        String auth = servlet.getServletRequest().getHeader("Authorization");
-        String token = (auth != null && auth.startsWith("Bearer ")) ? auth.substring(7) : null;
-
-        // 2) Fallback: query param ?token=JWT (works in browser)
-        if (token == null) token = servlet.getServletRequest().getParameter("token");
-
-        // 3) Optional fallback: cookie named "token"
-        if (token == null && servlet.getServletRequest().getCookies() != null) {
-            for (Cookie c : servlet.getServletRequest().getCookies()) {
-                if ("token".equals(c.getName())) {
-                    token = c.getValue();
-                    break;
+    static String bearerProtocol(HttpServletRequest request) {
+        String protocols = request.getHeader("Sec-WebSocket-Protocol");
+        if (protocols != null) {
+            for (String value : protocols.split(",")) {
+                String protocol = value.trim();
+                if (protocol.startsWith("bearer.")) {
+                    return protocol.substring("bearer.".length());
                 }
             }
         }
-
-        if (token != null && !token.isBlank()) {
-            String username = jwtUtil.extractUsername(token);
-            UserDetails user = userAuthServices.loadUserByUsername(username);
-
-            //  Store a real Principal/Authentication, not UserDetails
-            UsernamePasswordAuthenticationToken principal =
-                    new UsernamePasswordAuthenticationToken(user.getUsername(), null, user.getAuthorities());
-
-            attributes.put("principal", principal);
-        }
-        return true; // or return false to reject missing/invalid token
+        return null;
     }
 
     @Override
-    public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler wsHandler, Exception exception) {
+    public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
+                                   WebSocketHandler handler, Map<String, Object> attributes) {
+        if (!(request instanceof ServletServerHttpRequest servlet) || request.getPrincipal() == null
+                || !(servlet.getServletRequest().getAttribute(EXPIRES_AT) instanceof Instant expiry)) {
+            return false;
+        }
+        attributes.put(EXPIRES_AT, expiry);
+        return true;
+    }
 
+    @Override
+    public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
+                               WebSocketHandler handler, Exception exception) {
     }
 }

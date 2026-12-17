@@ -10,20 +10,17 @@ import java.util.List;
 
 @Component
 public class CorsConfig {
+    public static final List<String> ALLOWED_ORIGIN_PATTERNS = List.of(
+            "http://localhost:*",
+            "http://127.0.0.1:*",
+            "https://misty-painedly-cleotilde.ngrok-free.dev"
+    );
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
 
         CorsConfiguration configuration = new CorsConfiguration();
 
-        configuration.setAllowedOriginPatterns(
-                List.of(
-                        "http://localhost:5173",
-                        "http://localhost:5174",
-                        "https://misty-painedly-cleotilde.ngrok-free.dev",
-                        "http://localhost:*",
-                        "http://127.0.0.1:*"
-                )
-        );
+        configuration.setAllowedOriginPatterns(ALLOWED_ORIGIN_PATTERNS);
 
         configuration.setAllowedMethods(
                 List.of("*")

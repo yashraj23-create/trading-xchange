@@ -20,6 +20,7 @@ import com.example.demo.entity.User;
 import com.example.demo.entity.Wallet;
 import com.example.demo.matching.OrderBook;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -39,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,6 +64,7 @@ public class OrderService {
     private final TradeRepo tradeRepo;
     private final OrderMapper orderMapper;
     private final PositionLedger positionLedger;
+    private final ApplicationEventPublisher eventPublisher;
 
     private static final int MAX_RESTING_BOTS = 1_000;
     private static final int MAX_RECENT_BOTS = 4_096;
@@ -85,6 +89,50 @@ public class OrderService {
     }
 
     public record BotSubmission(UUID requestId, long remainingQuantity, OrderStatus status) {}
+
+    public record MarketDepthChanged(UUID stockId) {}
+
+    public record PriceLevel(BigDecimal price, BigInteger quantity) {}
+
+    public record MarketDepth(UUID stockId, List<PriceLevel> bids, List<PriceLevel> asks,
+                              BigDecimal bestBid, BigDecimal bestAsk, BigDecimal spread) {}
+
+    @Transactional
+    public MarketDepth marketDepth(UUID stockId, int depth) {
+        if (depth < 1 || depth > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Depth must be between 1 and 100");
+        }
+        // Hold both locks to read user orders and the committed bot snapshot together.
+        lockMatching(stockId);
+        lockStock(stockId);
+        Map<BigDecimal, BigInteger> bids = new TreeMap<>(Comparator.reverseOrder());
+        Map<BigDecimal, BigInteger> asks = new TreeMap<>();
+        for (Order order : activeOrders(stockId)) {
+            if (order.getOrderType() == OrderType.LIMIT && order.getRemainingQty() > 0) {
+                var side = order.getSide() == OrderSide.BUY ? bids : asks;
+                side.merge(order.getPrice(), BigInteger.valueOf(order.getRemainingQty()), BigInteger::add);
+            }
+        }
+        BotState state = botStates.get(stockId);
+        if (state != null) {
+            for (BotOrder order : state.resting()) {
+                var side = order.side() == OrderSide.BUY ? bids : asks;
+                side.merge(order.price(), BigInteger.valueOf(order.remaining()), BigInteger::add);
+            }
+        }
+        var bidLevels = priceLevels(bids, depth);
+        var askLevels = priceLevels(asks, depth);
+        BigDecimal bestBid = bidLevels.isEmpty() ? null : bidLevels.getFirst().price();
+        BigDecimal bestAsk = askLevels.isEmpty() ? null : askLevels.getFirst().price();
+        BigDecimal spread = bestBid == null || bestAsk == null ? null : bestAsk.subtract(bestBid);
+        return new MarketDepth(stockId, bidLevels, askLevels, bestBid, bestAsk, spread);
+    }
+
+    private static List<PriceLevel> priceLevels(Map<BigDecimal, BigInteger> side, int depth) {
+        return side.entrySet().stream().limit(depth)
+                .map(level -> new PriceLevel(level.getKey(), level.getValue()))
+                .toList();
+    }
 
     @Transactional
     public BotSubmission submitBotOrder(PlaceOrderRequest request, UUID key) {
@@ -297,6 +345,10 @@ public class OrderService {
         if (simulator || state != null) {
             publishBotState(stockId, ordersById, simulator ? incoming : null, request, state);
         }
+        if (!fills.isEmpty() || !cancelled.isEmpty()
+                || (incoming.getOrderType() == OrderType.LIMIT && ACTIVE_STATUSES.contains(incoming.getStatus()))) {
+            notifyDepthAfterCommit(stockId);
+        }
         return simulator ? null : new Submission(orderMapper.toResponse(incoming), false);
     }
 
@@ -335,6 +387,18 @@ public class OrderService {
             }
         }
         publishAfterCommit(stockId, new BotState(resting, recent));
+    }
+
+    private void notifyDepthAfterCommit(UUID stockId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                eventPublisher.publishEvent(new MarketDepthChanged(stockId));
+            }
+        });
     }
 
     private void publishAfterCommit(UUID stockId, BotState next) {
@@ -411,6 +475,9 @@ public class OrderService {
             publishAfterCommit(stockId, new BotState(List.of(), receipts));
         }
         stock.setStatus(status.name());
+        if (!open.isEmpty() || cancelledBots > 0) {
+            notifyDepthAfterCommit(stockId);
+        }
         return new StatusChange(stockId, status, open.size(), cancelledBots);
     }
 
@@ -419,6 +486,7 @@ public class OrderService {
         UUID stockId = orderRepo.findOwnedStockId(orderId, user.getId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found"));
         lockStock(stockId);
+
         Order order = orderRepo.findById(orderId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found"));
         if (order.getStatus() == OrderStatus.CANCELLED) {
@@ -429,6 +497,7 @@ public class OrderService {
         }
         Wallet wallet = order.getSide() == OrderSide.BUY ? lockWallet(user.getId()) : null;
         cancelRemaining(order, wallet);
+        notifyDepthAfterCommit(stockId);
         return orderMapper.toResponse(order);
     }
 
