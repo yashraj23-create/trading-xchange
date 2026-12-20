@@ -19,6 +19,7 @@ import com.example.demo.entity.User;
 import com.example.demo.entity.Wallet;
 import com.example.demo.service.OrderService;
 import com.example.demo.service.PositionLedger;
+import com.example.demo.service.TradingSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
@@ -26,6 +27,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,7 +49,10 @@ class OrderSubmissionTest {
     private final TradeRepo trades = mock(TradeRepo.class);
     private final PositionLedger ledger = mock(PositionLedger.class);
     private final OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-            Mappers.getMapper(OrderMapper.class), ledger, mock(ApplicationEventPublisher.class));
+            Mappers.getMapper(OrderMapper.class), ledger,
+            new TradingSession(ZoneId.of("Asia/Kolkata"), LocalTime.of(9, 15), LocalTime.of(15, 30)),
+            Clock.fixed(Instant.parse("2026-12-21T05:30:00Z"), ZoneOffset.UTC),
+            mock(ApplicationEventPublisher.class));
     private final User user = User.builder().id(UUID.randomUUID()).build();
     private final Stock stock = Stock.builder().id(UUID.randomUUID()).symbol("DEMO").status("ACTIVE")
             .currentPrice(new BigDecimal("100")).build();

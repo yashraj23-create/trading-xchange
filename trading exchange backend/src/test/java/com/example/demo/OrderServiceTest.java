@@ -20,6 +20,7 @@ import com.example.demo.entity.User;
 import com.example.demo.entity.Wallet;
 import com.example.demo.service.OrderService;
 import com.example.demo.service.PositionLedger;
+import com.example.demo.service.TradingSession;
 import com.example.demo.service.WalletService;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
@@ -28,7 +29,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,6 +48,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class OrderServiceTest {
+    private final TradingSession tradingSession =
+            new TradingSession(ZoneId.of("Asia/Kolkata"), LocalTime.of(9, 15), LocalTime.of(15, 30));
+    private final Clock tradingClock = Clock.fixed(Instant.parse("2026-12-21T05:30:00Z"), ZoneOffset.UTC);
+
     @Test
     void rejectsBuyWhenBuyersOwnWalletCannotCoverTheFullOrder() {
         OrderRepo orders = mock(OrderRepo.class);
@@ -51,7 +60,8 @@ class OrderServiceTest {
         PortfolioRepo portfolios = mock(PortfolioRepo.class);
         TradeRepo trades = mock(TradeRepo.class);
         OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), mock(ApplicationEventPublisher.class));
+                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), tradingSession, tradingClock,
+                mock(ApplicationEventPublisher.class));
         User buyer = User.builder().id(UUID.randomUUID()).build();
         Stock stock = Stock.builder().id(UUID.randomUUID()).status("ACTIVE").build();
         BigDecimal available = new BigDecimal("499.99");
@@ -85,7 +95,8 @@ class OrderServiceTest {
         PortfolioRepo portfolios = mock(PortfolioRepo.class);
         TradeRepo trades = mock(TradeRepo.class);
         OrderService service = new OrderService(orders, stocks, wallets, portfolios, trades,
-                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), mock(ApplicationEventPublisher.class));
+                Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), tradingSession, tradingClock,
+                mock(ApplicationEventPublisher.class));
         WalletService walletService = new WalletService();
         org.springframework.test.util.ReflectionTestUtils.setField(walletService, "walletRepo", wallets);
 

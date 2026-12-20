@@ -19,6 +19,7 @@ import com.example.demo.entity.User;
 import com.example.demo.entity.Wallet;
 import com.example.demo.service.OrderService;
 import com.example.demo.service.PositionLedger;
+import com.example.demo.service.TradingSession;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
@@ -26,6 +27,11 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -47,7 +53,10 @@ class BotOrderServiceTest {
     private final PortfolioRepo portfolios = mock(PortfolioRepo.class);
     private final TradeRepo trades = mock(TradeRepo.class);
     private final OrderService service = new OrderService(orders, stocks, wallets, portfolios,
-            trades, Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class), mock(ApplicationEventPublisher.class));
+            trades, Mappers.getMapper(OrderMapper.class), mock(PositionLedger.class),
+            new TradingSession(ZoneId.of("Asia/Kolkata"), LocalTime.of(9, 15), LocalTime.of(15, 30)),
+            Clock.fixed(Instant.parse("2026-12-21T05:30:00Z"), ZoneOffset.UTC),
+            mock(ApplicationEventPublisher.class));
 
     @Test
     void botOrdersStayIsolatedByStockAndReplayDoesNotConsumeLiquidityTwice() {

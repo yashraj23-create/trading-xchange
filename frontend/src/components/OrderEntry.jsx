@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useId, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
 import { AlertCircle, CheckCircle } from "lucide-react";
 import { request } from "../services/apiClient";
@@ -11,6 +11,9 @@ export default function OrderEntry({
 }) {
   const { authToken } = useAuth();
   const pendingOrder = useRef(null);
+  const marketClosedDialog = useRef(null);
+  const marketClosedTitleId = useId();
+  const marketClosedMessageId = useId();
   const [submitting, setSubmitting] = useState(false);
 
   const [side, setSide] = useState("BUY"); // 'BUY' | 'SELL'
@@ -20,6 +23,14 @@ export default function OrderEntry({
   const [errors, setErrors] = useState({});
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [notification, setNotification] = useState(null);
+  const [marketClosedMessage, setMarketClosedMessage] = useState(null);
+
+  useEffect(() => {
+    if (!marketClosedMessage) return;
+    const dialog = marketClosedDialog.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [marketClosedMessage]);
 
   // Sync selected price from order book click or default to current instrument price
   useEffect(() => {
@@ -117,7 +128,12 @@ export default function OrderEntry({
       onOrderSuccess?.(savedOrder);
       setTimeout(() => setNotification(null), 4500);
     } catch (error) {
-      setErrors({ balance: error.details?.errorMessage || error.details?.message || error.message });
+      const message = error.details?.errorMessage || error.details?.message || error.message;
+      if (error.status === 409 && message?.startsWith("Market is closed.")) {
+        setMarketClosedMessage(message);
+      } else {
+        setErrors({ balance: message });
+      }
     } finally {
       setSubmitting(false);
       setShowConfirmModal(false);
@@ -322,6 +338,33 @@ export default function OrderEntry({
           Buy orders reserve available wallet funds
         </div>
       </form>
+
+      {marketClosedMessage && (
+        <dialog
+          ref={marketClosedDialog}
+          aria-labelledby={marketClosedTitleId}
+          aria-describedby={marketClosedMessageId}
+          onClose={() => setMarketClosedMessage(null)}
+          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-apex-border bg-apex-card p-5 text-slate-200 shadow-2xl backdrop:bg-black/75"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-5 w-5 text-amber-400" aria-hidden="true" />
+            <h3 id={marketClosedTitleId} className="text-sm font-semibold text-white">Market closed</h3>
+          </div>
+          <p id={marketClosedMessageId} className="mt-3 text-sm text-slate-300">
+            {marketClosedMessage}
+          </p>
+          <form method="dialog" className="mt-5 flex justify-end">
+            <button
+              type="submit"
+              autoFocus
+              className="rounded border border-apex-border bg-apex-bg px-4 py-2 text-xs font-medium text-white hover:bg-apex-hover"
+            >
+              OK
+            </button>
+          </form>
+        </dialog>
+      )}
 
       {/* CONFIRMATION DIALOG MODAL */}
       {showConfirmModal && (

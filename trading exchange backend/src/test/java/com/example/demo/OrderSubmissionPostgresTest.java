@@ -21,6 +21,7 @@ import com.example.demo.entity.Wallet;
 import com.example.demo.security.JwtUtil;
 import com.example.demo.security.UserPrinciple;
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,6 +30,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -39,6 +41,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.net.http.WebSocketHandshakeException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import com.example.demo.service.TradeService;
@@ -55,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named = "RUN_ORDER_POSTGRES_TEST", matches = "true")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -89,6 +93,13 @@ class OrderSubmissionPostgresTest {
     private TransactionTemplate transaction;
     @Autowired
     private RoleRepo roles;
+    @MockitoBean
+    private Clock tradingClock;
+
+    @BeforeEach
+    void openTradingSession() {
+        when(tradingClock.instant()).thenReturn(Instant.parse("2026-12-21T05:30:00Z"));
+    }
 
     @DynamicPropertySource
     static void configureSigningKey(DynamicPropertyRegistry registry) {
@@ -752,6 +763,46 @@ class OrderSubmissionPostgresTest {
             assertNotNull(message, "Expected market depth snapshot");
             return new JsonMapper().readTree(message);
         }
+    }
+
+    @Test
+    void tradingHoursRejectNewOrdersAndAllowReplayAfterClose() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        User trader = createTrader("session-trader-" + suffix, "1000");
+        Stock stock = positionStock(suffix);
+        seedPosition(trader, stock, 4);
+        HttpClient client = HttpClient.newHttpClient();
+        String token = jwt.generateToken(new UserPrinciple(trader));
+        String bid = limitBody(stock, 2, "100");
+        String ask = bid.replace("BUY", "SELL");
+        UUID acceptedKey = UUID.randomUUID();
+
+        when(tradingClock.instant()).thenReturn(Instant.parse("2026-12-21T03:44:59Z"));
+        assertMarketClosed(submit(client, "/api/orders", token, acceptedKey, bid));
+
+        when(tradingClock.instant()).thenReturn(Instant.parse("2026-12-21T03:45:00Z"));
+        var accepted = submit(client, "/api/orders", token, acceptedKey, bid);
+        assertEquals(201, accepted.statusCode(), accepted.body());
+
+        when(tradingClock.instant()).thenReturn(Instant.parse("2026-12-21T10:00:00Z"));
+        assertMarketClosed(submit(client, "/api/orders", token, UUID.randomUUID(), bid));
+        assertMarketClosed(submit(client, "/api/orders", token, UUID.randomUUID(), ask));
+        assertMarketClosed(submit(client, "/order", token, UUID.randomUUID(), ask));
+        assertMarketClosed(submit(client, "/api/bot/orders", token, UUID.randomUUID(), ask));
+
+        var replay = submit(client, "/api/orders", token, acceptedKey, bid);
+        assertEquals(200, replay.statusCode(), replay.body());
+        var json = new JsonMapper();
+        assertEquals(json.readTree(accepted.body()).get("id"), json.readTree(replay.body()).get("id"));
+        assertEquals(0, new BigDecimal("800").compareTo(wallets.findByUserId(trader.getId()).orElseThrow().getBalance()));
+        assertPosition(trader, stock, 4, 0, 4);
+        assertEquals(0, jdbc.queryForObject("select count(*) from trades where stock_id = ?", Integer.class, stock.getId()));
+    }
+
+    private void assertMarketClosed(HttpResponse<String> response) {
+        assertEquals(409, response.statusCode(), response.body());
+        assertEquals("Market is closed. Trading is available from 09:15 to 15:30 IST.",
+                new JsonMapper().readTree(response.body()).get("errorMessage").asText());
     }
 
     private void assertAdmissionRejected(HttpClient client, String path, String token, Stock stock,

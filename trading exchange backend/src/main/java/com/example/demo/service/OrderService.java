@@ -32,6 +32,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -64,6 +65,8 @@ public class OrderService {
     private final TradeRepo tradeRepo;
     private final OrderMapper orderMapper;
     private final PositionLedger positionLedger;
+    private final TradingSession tradingSession;
+    private final Clock tradingClock;
     private final ApplicationEventPublisher eventPublisher;
 
     private static final int MAX_RESTING_BOTS = 1_000;
@@ -196,6 +199,11 @@ public class OrderService {
             }
         }
 
+        if (!tradingSession.isOpenAt(tradingClock.instant())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Market is closed. Trading is available from %s to %s IST."
+                            .formatted(tradingSession.opensAt(), tradingSession.closesAt()));
+        }
         BigDecimal price = validateInstrument(request, stock);
         Order incoming = Order.builder().user(user).stock(stock).side(request.side())
                 .orderType(request.orderType()).price(price).quantity(request.quantity())
